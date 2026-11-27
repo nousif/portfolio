@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nousif — Portfolio</title>
+<meta name="description" content="Projects by nousif, pulled live from GitHub.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>nousif</h1>
+  <p class="tagline">Projects, listed live from <a href="https://github.com/nousif">my GitHub</a>.</p>
+</header>
+<main>
+  <h2>Projects</h2>
+  <div id="project-list" class="grid"><p class="tags">Loading…</p></div>
+</main>
+<script>
+const USER = 'nousif';
+fetch(`https://api.github.com/users/${USER}/repos?per_page=100&sort=pushed`)
+  .then(r => r.ok ? r.json() : Promise.reject(r.status))
+  .then(repos => {
+    const list = document.getElementById('project-list');
+    list.textContent = '';
+    const shown = repos.filter(r => !r.fork && r.name !== `${USER}.github.io` && r.name !== 'portfolio');
+    if (!shown.length) { list.innerHTML = '<p class="tags">More projects coming soon.</p>'; return; }
+    shown.forEach(r => {
+      const a = document.createElement('article');
+      a.innerHTML = '<h3></h3><p></p><p class="tags"></p><a>View on GitHub →</a>';
+      a.querySelector('h3').textContent = r.name;
+      a.querySelector('p').textContent = r.description || 'No description yet.';
+      a.querySelector('.tags').textContent = [r.language, `★ ${r.stargazers_count}`].filter(Boolean).join(' · ');
+      a.querySelector('a').href = r.html_url;
+      list.appendChild(a);
+    });
+  })
+  .catch(() => { document.getElementById('project-list').innerHTML = '<p class="tags">Could not load projects — see <a href="https://github.com/nousif">GitHub</a>.</p>'; });
+</script>
+</body>
+</html>
