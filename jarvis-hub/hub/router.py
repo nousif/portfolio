@@ -21,8 +21,9 @@ PUBLIC_LABELS = {"", "public", "general", "none"}    # anything else is treated 
 
 COMPLEX_CUES = re.compile(
     r"\b(then|after that|and then|plan|research|analy[sz]e|compare|write|draft|summari[sz]e|"
-    r"figure out|investigate|schedule|organi[sz]e|why|explain)\b", re.I)
-LONG_CUES = re.compile(r"\b(pdf|document|transcript|spreadsheet|whole|entire|all my)\b", re.I)
+    r"figure out|investigate|schedule|organi[sz]e|why|explain|should|how|best|fix|translate)\b", re.I)
+LONG_CUES = re.compile(r"\b(pdf|document|transcript|spreadsheet|entire (?:file|folder|repo|codebase|document))\b", re.I)
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")   # each CJK character counts as one word
 
 
 @dataclass
@@ -46,7 +47,7 @@ def classify(req: Request) -> str:
         return "vision"
     if req.est_tokens > 50_000 or LONG_CUES.search(req.text):
         return "long_context"
-    words = len(req.text.split())
+    words = len(CJK.findall(req.text)) + len(CJK.sub(" ", req.text).split())
     if words <= 14 and not COMPLEX_CUES.search(req.text):
         return "simple"
     return "complex"

@@ -4,9 +4,9 @@ Tick an item only after its tests pass and it is committed.
 
 - [x] 1. README with Windows quickstart, Tailscale HTTPS notes, `serve --port` origin fix
 - [x] 2. `hub.cli doctor`: read-only hardware probe, writes `models.yaml`
-- [ ] 3. Load isolation: bounded semaphore on `/api/say` (429 when saturated)
-- [ ] 4. Lockout: per-device counting with a global ceiling
-- [ ] 5. Router cues: "all my"/"whole", should/how/best/fix/translate, CJK by characters
+- [x] 3. Load isolation: bounded semaphore on `/api/say` (503 when saturated)
+- [x] 4. Lockout: per-device throttle after 5 wrong PINs, shared limit 10
+- [x] 5. Router cues: "all my"/"whole", should/how/best/fix/translate, CJK by characters
 - [ ] 6. LOW findings: approval summary escaping, chunked body limit, Bearer case, pending dedupe, ontology plurals, speechSynthesis guard, pattern numbering
 - [ ] 7. Optional PC voice loop (lazy imports, WAV-based STT test)
 - [ ] 8. CI on windows-latest and ubuntu-latest; Linux-only tests marked

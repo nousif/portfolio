@@ -185,3 +185,18 @@ def test_fs_read_refuses_non_files(hub, ws):
     from hub.tools import _fs_read
     with pytest.raises(ValueError):
         _fs_read(str(ws))
+
+
+def test_router_cues_do_not_overclassify_everyday_requests():
+    from hub.router import Request, classify
+    assert classify(Request("turn off all my lights")) == "simple"
+    assert classify(Request("what time is it in the whole minute")) == "simple"
+    assert classify(Request("how should I fix this")) == "complex"
+    assert classify(Request("translate this sentence")) == "complex"
+    assert classify(Request("summarize the entire repo")) == "long_context"
+
+
+def test_router_counts_cjk_characters_as_words():
+    from hub.router import Request, classify
+    assert classify(Request("请帮我把这个句子翻译成英文并解释一下语法规则和例外情况谢谢")) == "complex"
+    assert classify(Request("灯")) == "simple"
