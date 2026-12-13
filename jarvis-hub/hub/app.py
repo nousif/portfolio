@@ -190,8 +190,12 @@ def create_app(hub: Hub) -> FastAPI:
             hub.audit.append("approve_failed", challenge=body.challenge_id, method=body.method,
                              device=d["name"], reason=str(e))
             if str(e) == "wrong passkey":
+                rem = hub.passkeys.lock_remaining()
+                if rem > 0:                                   # this wrong try started a lockout
+                    return JSONResponse({"error": "locked", "seconds": int(rem) + 1}, status_code=423)
                 left = hub.passkeys.attempts_left()
-                raise HTTPException(403, "Wrong passkey. " + (f"{left} tries left before a lockout." if left else "Locked for a while."))
+                noun = "try" if left == 1 else "tries"
+                raise HTTPException(403, f"Wrong passkey. {left} {noun} left before a lockout.")
             raise HTTPException(403, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))

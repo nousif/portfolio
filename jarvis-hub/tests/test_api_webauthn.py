@@ -89,7 +89,7 @@ def test_approve_with_pin_runs_exact_action_and_wrong_pin_locks(api, ws):
     assert again.status_code == 403
     g2 = gated(api, ws)
     codes = [api.post("/api/approve", json={"challenge_id": g2["challenge_id"], "method": "pin", "secret": "000000"}).status_code for _ in range(6)]
-    assert codes[:5] == [403] * 5 and codes[5] == 423
+    assert codes[:4] == [403] * 4 and codes[4] == 423
     locked = api.post("/api/approve", json={"challenge_id": g2["challenge_id"], "method": "pin", "secret": "482913"})
     assert locked.status_code == 423
 

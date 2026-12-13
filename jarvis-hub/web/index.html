@@ -46,12 +46,12 @@
   @keyframes look { 0%,100% { transform:translateX(-3px); } 50% { transform:translateX(3px); } }
   @keyframes talk { 0%,100% { transform:scaleY(.4); } 50% { transform:scaleY(1.7); } }
   @keyframes nudge { 0%,100% { transform:translateY(0); } 30% { transform:translateY(-5px); } }
-  [data-s=listening] .ring { stroke:var(--acc); animation:pulse 1.3s ease-out infinite; }
-  [data-s=listening] .eye { animation:none; transform:scale(1.15); }
-  [data-s=thinking] .eyes { animation:look 1.2s ease-in-out infinite; }
-  [data-s=speaking] .mouth { animation:talk .36s ease-in-out infinite; }
-  [data-s=alert] .ring { stroke:var(--warn); opacity:.9; } [data-s=alert] .body { animation:nudge 1.6s ease-in-out infinite; }
-  [data-s=error] .ring { stroke:var(--bad); opacity:.9; }
+  #mascot[data-s=listening] .ring { stroke:var(--acc); animation:pulse 1.3s ease-out infinite; }
+  #mascot[data-s=listening] .eye { animation:none; transform:scale(1.15); }
+  #mascot[data-s=thinking] .eyes { animation:look 1.2s ease-in-out infinite; }
+  #mascot[data-s=speaking] .mouth { animation:talk .36s ease-in-out infinite; }
+  #mascot[data-s=alert] .ring { stroke:var(--warn); opacity:.9; } [data-s=alert] .body { animation:nudge 1.6s ease-in-out infinite; }
+  #mascot[data-s=error] .ring { stroke:var(--bad); opacity:.9; } #mascot[data-s=error] .eye { animation:none; transform:scaleY(.25); }
   .paused *, .paused { animation-play-state:paused !important; }
   @media (prefers-reduced-motion:reduce) { #mascot * { animation:none !important; } }
 
@@ -143,7 +143,7 @@ async function api(path, body) {
     return { ok: r.ok, status: r.status, j };
   } catch { return { ok: false, status: 0, j: { detail: 'Hub unreachable' } }; }
 }
-const errText = r => typeof r.j.detail === 'string' ? r.j.detail : Array.isArray(r.j.detail) ? 'That message is too long or malformed.' : (r.j.error || 'Something went wrong');
+const errText = r => typeof r.j.detail === 'string' ? r.j.detail : Array.isArray(r.j.detail) ? 'That message is too long (max 4000 characters).' : (r.j.error || 'Something went wrong');
 const HINT = 'Tap the mic and talk, or type below.';
 function hint() { const c = $('#cap'); c.replaceChildren(); const h = document.createElement('span'); h.className = 'hint'; h.textContent = HINT; c.append(h); }
 let ENR = {}, handled = new Set(), submitting = false, lockTimer = null;
