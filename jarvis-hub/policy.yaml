@@ -12,6 +12,20 @@ version: 1
 workspace_roots:
   - "~/portfolio"
 
+# shell_run is SAFE-LISTED. A command runs without approval only if it is one
+# plain read-only program (or a pipe of them) with no redirects, chaining,
+# variables, globs or other shell features. Everything else needs your passkey.
+# Add a program here only if it can never write, delete, send or execute.
+shell_safe: [ls, dir, pwd, echo, date, whoami, hostname, uname, cat, head, tail, wc, grep, rg, stat, file,
+  which, where, nvidia-smi, sort, get-date, get-location, get-childitem, get-content, get-process,
+  get-computerinfo, get-ciminstance, select-string, test-path, write-output, select-object,
+  sort-object, format-table, format-list, measure-object, convertto-json, out-string]
+
+# Anything read from these paths is "private": its contents are only ever shown to
+# local models, never a cloud model. Add your mail / finance / health folders.
+private_paths: []
+#  - "**/Documents/Finance/**"
+
 rules:
   - id: secrets_files
     description: Touches credential files, keys or browser profiles
@@ -30,6 +44,24 @@ rules:
       - "**/Mozilla/Firefox/Profiles/**"
       - "**/Microsoft/Credentials/**"
       - "**/Microsoft/Vault/**"
+      - "**/.git-credentials"
+      - "**/.netrc"
+      - "**/_netrc"
+      - "**/.npmrc"
+      - "**/.pypirc"
+      - "**/.kube/**"
+      - "**/.docker/config.json"
+      - "**/.gnupg/**"
+      - "**/.config/gh/**"
+      - "**/.config/rclone/**"
+      - "**/*.pem"
+      - "**/*.pfx"
+      - "**/*.p12"
+      - "**/*.kdbx"
+      - "/etc/shadow"
+      - "/etc/sudoers*"
+      - "**/Login Data"
+      - "**/Cookies"
 
   - id: secrets_in_commands
     description: Command references credentials, keys or environment secrets
@@ -38,7 +70,7 @@ rules:
     regex:
       - '\.ssh\b|\.aws\b|\.azure\b|id_rsa|id_ed25519|\.env\b'
       - '\bcmdkey\b|\bvaultcmd\b|Credential\s*Manager|Login Data'
-      - '\bprintenv\b|^\s*env\s*$|Get-ChildItem\s+Env:|\$env:'
+      - '\bprintenv\b|(^|\|\s*|;\s*)env\b|\bexport\s+-p|/proc/\S*/environ|Get-ChildItem\s+Env:|\$env:'
 
   - id: external_upload
     description: Sends data to an external URL
@@ -57,7 +89,7 @@ rules:
     override: passkey
     tools: [shell_run]
     regex:
-      - '\brm\s+(-\w*r\w*f|-\w*f\w*r|--recursive|--force)'
+      - '\brm\b.*(\s-\w*[rRf]|--recursive|--force)'
       - 'Remove-Item\b.*(-Recurse|-Force)'
       - '\b(rd|rmdir)\s+/s\b|\bdel\s+.*(/s|/q)\b'
       - '\bformat(\.com)?\s+[a-z]:|\bmkfs\b|\bdd\s+.*of='
@@ -73,9 +105,9 @@ rules:
     override: passkey
     tools: [shell_run]
     regex:
-      - 'git\s+push\b.*(--force|-f\b|--force-with-lease|--delete|\s:\w)'
-      - 'git\s+reset\s+--hard'
-      - 'git\s+(clean\s+-\w*f|branch\s+-D)'
+      - '\bgit\b.*\bpush\b.*(--force|\s-f\b|--force-with-lease|--delete|\s\+\S|\s:\w)'
+      - '\bgit\b.*\breset\b.*--hard'
+      - '\bgit\b.*\b(clean\b.*\s-\w*[fd]|branch\b.*\s-D)'
 
   - id: registry_and_system
     description: Registry, system environment variables, firewall, services, startup
@@ -95,7 +127,7 @@ rules:
     tools: [shell_run, http_post]
     regex:
       - 'Set-MpPreference|DisableRealtimeMonitoring|Add-MpPreference'
-      - 'Set-ExecutionPolicy\s+(Bypass|Unrestricted)'
+      - 'Set-ExecutionPolicy\b.*(Bypass|Unrestricted)|-ep\s+bypass|-ExecutionPolicy\s+Bypass'
       - 'EnableLUA|ConsentPromptBehavior'
       - 'SkipCertificateCheck|--insecure|curl\b.*\s-k\b|NODE_TLS_REJECT_UNAUTHORIZED|verify\s*=\s*False'
 

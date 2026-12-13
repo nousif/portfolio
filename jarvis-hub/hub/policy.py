@@ -1,16 +1,22 @@
 """Hard-rule engine.
 
-Pure code, no model involved. Every tool call is turned into an `Action` and
+Pure code, no model involved. Every tool call becomes an `Action` and is
 evaluated here before anything runs. A match produces a `gate` decision: the
 action is parked until the owner approves that exact action with a passkey.
 
-Rules loaded from policy.yaml can be overridden by the owner (override:
-passkey) or made absolute (override: never). A small set of built-in rules that
-protect the hub itself is always `never` and cannot be edited from YAML.
+Design notes (learned from red-teaming the first version):
+* A deny-list of regexes can't make a free-form shell safe. So `shell_run` is
+  SAFE-LISTED: only a single plainly read-only command (or a pipe of them) with
+  no shell metacharacters runs without approval. Everything else needs the passkey.
+* Paths are resolved with realpath() before any comparison (symlink + '..' safe),
+  relative tokens resolve against the command's cwd, and the cwd itself is checked.
+* The hub protects itself: its state dir is untouchable, its code/policy/.git
+  can't be written. Those rules are built in and cannot be edited from YAML.
 """
 from __future__ import annotations
 
 import fnmatch
+import glob
 import hashlib
 import json
 import os
@@ -22,8 +28,23 @@ from typing import Any, Iterable
 
 import yaml
 
+from .util import norm_key
+
 PATH_KEYS = {"path", "paths", "file", "src", "dst", "dest", "cwd", "dir", "directory"}
-TOKEN_PATH_HINT = re.compile(r"[\\/]|^~|^\.")
+MAX_COMMAND = 2000
+SHELL_META = set(";&<>`$(){}\n\r*?[]%^#!") | ({"\\"} if os.name != "nt" else set())
+
+# Programs that only read. Extend in policy.yaml (`shell_safe:`) at your own risk.
+DEFAULT_SHELL_SAFE = [
+    "ls", "dir", "pwd", "echo", "date", "whoami", "hostname", "uname", "cat", "head", "tail", "wc",
+    "grep", "rg", "stat", "file", "which", "where", "nvidia-smi", "sort",
+    "get-date", "get-location", "get-childitem", "get-content", "get-process", "get-computerinfo",
+    "get-ciminstance", "select-string", "test-path", "write-output", "select-object", "sort-object",
+    "format-table", "format-list", "measure-object", "convertto-json", "out-string",
+]
+GIT_SAFE_SUB = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "branch"}
+GIT_BAD_ARGS = re.compile(r"^(--output|--ext-diff|--textconv|-c$|-C$|--exec-path|-d$|-D$|-m$|-M$|--delete|--move|--copy)", re.I)
+VERSION_PROGS = {"python", "python3", "node", "npm", "pip", "git", "ollama"}
 
 
 @dataclass(frozen=True)
@@ -33,20 +54,17 @@ class Action:
     labels: frozenset = frozenset()
 
     def canonical(self) -> str:
-        return json.dumps(
-            {"tool": self.tool, "args": self.args},
-            sort_keys=True, separators=(",", ":"), default=str,
-        )
+        return json.dumps({"tool": self.tool, "args": self.args}, sort_keys=True, separators=(",", ":"), default=str)
 
     def digest(self) -> str:
         return hashlib.sha256(self.canonical().encode()).hexdigest()
 
-    def summary(self, limit: int = 160) -> str:
+    def summary(self, limit: int = 2000) -> str:
         parts = []
         for k, v in self.args.items():
             s = v if isinstance(v, str) else json.dumps(v, default=str)
             if len(s) > limit:
-                s = s[:limit] + f"... ({len(s)} chars)"
+                s = s[:limit] + f"... ({len(s)} chars, sha256 {hashlib.sha256(s.encode()).hexdigest()[:10]})"
             parts.append(f"{k}={s}")
         return f"{self.tool}({', '.join(parts)})"
 
@@ -71,24 +89,79 @@ class Rule:
 class Decision:
     verdict: str                          # "allow" | "gate"
     rules: list = field(default_factory=list)
+    readonly: bool = False                # allowed AND known to have no side effects
+    private: bool = False                 # touched a private path: output must stay local
 
     @property
     def overridable(self) -> bool:
         return all(r.override != "never" for r in self.rules)
 
 
+# ----------------------------------------------------------------- shell analysis
+
+@dataclass
+class Shell:
+    safe: bool
+    reason: str = ""
+    tokens: list = field(default_factory=list)   # every token after the program names
+
+
+def _meta_free(s: str) -> bool:
+    return not (set(s) & SHELL_META)
+
+
+def analyze_shell(command, safe_progs: set[str]) -> Shell:
+    if not isinstance(command, str) or not command.strip():
+        return Shell(False, "empty or non-text command")
+    if len(command) > MAX_COMMAND:
+        return Shell(False, f"command is {len(command)} chars, too long to review")
+    if "||" in command:
+        return Shell(False, "uses shell operators")
+    segments = command.split("|")
+    tokens: list[str] = []
+    for seg in segments:
+        if not seg.strip():
+            return Shell(False, "empty pipe segment", tokens)
+        if not _meta_free(seg):
+            return Shell(False, "uses shell features (redirects, chaining, variables, globs)", _loose_tokens(command))
+        try:
+            toks = shlex.split(seg, posix=(os.name != "nt"))
+        except ValueError:
+            return Shell(False, "cannot be parsed", _loose_tokens(command))
+        if not toks:
+            return Shell(False, "empty segment", tokens)
+        prog = os.path.basename(toks[0].replace("\\", "/")).casefold()
+        for ext in (".exe", ".cmd", ".bat", ".ps1"):
+            prog = prog.removesuffix(ext)
+        args = toks[1:]
+        tokens += [t for t in args]
+        if "~" in "".join(args) and any(re.search(r"~[^/\\\s]", a) for a in args):
+            return Shell(False, "uses ~user expansion", tokens)
+        if prog == "git":
+            sub = next((a for a in args if not a.startswith("-")), None)
+            if args and args[0].startswith("-") and not (len(args) == 1 and args[0] in ("--version", "-v")):
+                return Shell(False, "git global options aren't on the safe list", tokens)
+            if len(args) == 1 and args[0] in ("--version", "-v"):
+                continue
+            if sub not in GIT_SAFE_SUB or any(GIT_BAD_ARGS.match(a) for a in args):
+                return Shell(False, "git command isn't read-only", tokens)
+            if sub == "branch" and any(not a.startswith("-") or a in ("-d", "-D") for a in args[1:]) :
+                return Shell(False, "git branch with arguments can change branches", tokens)
+            continue
+        if prog in VERSION_PROGS and len(args) == 1 and args[0] in ("--version", "-v", "-V", "version"):
+            continue
+        if prog not in safe_progs:
+            return Shell(False, f"'{prog}' is not on the read-only safe list", tokens)
+        if prog == "sort" and any(re.match(r"^(-o|--output)", a) for a in args):
+            return Shell(False, "sort -o writes files", tokens)
+    return Shell(True, "", tokens)
+
+
+def _loose_tokens(command: str) -> list[str]:
+    return [t for t in re.split(r"[\s;&|<>()`$'\"=,{}]+", command) if t]
+
+
 # ---------------------------------------------------------------- path helpers
-
-def _norm(p: str) -> str:
-    """Absolute, user/env-expanded, symlink-resolved, forward-slash, casefolded."""
-    p = os.path.expandvars(os.path.expanduser(p.strip().strip("\"'")))
-    p = os.path.abspath(p)
-    try:
-        p = os.path.realpath(p)
-    except OSError:
-        pass
-    return p.replace("\\", "/").casefold()
-
 
 def _glob_match(path: str, pattern: str) -> bool:
     pat = os.path.expanduser(pattern).replace("\\", "/").casefold()
@@ -98,22 +171,22 @@ def _glob_match(path: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(path, pat) or fnmatch.fnmatchcase(path, pat.replace("**/", "*/"))
 
 
-def extract_paths(action: Action) -> list[str]:
-    out: list[str] = []
-    for k, v in action.args.items():
-        if k in PATH_KEYS:
-            vals = v if isinstance(v, (list, tuple)) else [v]
-            out += [_norm(str(x)) for x in vals if isinstance(x, (str, os.PathLike))]
-    cmd = action.args.get("command")
-    if isinstance(cmd, str):
+def _under(p: str, roots: list[str]) -> bool:
+    return any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots)
+
+
+def _candidates(raw: str, base: str | None) -> list[str]:
+    """Normalised forms of a path (and the dir form, so '~/.ssh' matches '**/.ssh/**')."""
+    out = []
+    forms = [raw]
+    if any(c in raw for c in "*?["):
+        forms += glob.glob(os.path.expanduser(raw), recursive=False)[:50]
+    for f in forms:
         try:
-            tokens = shlex.split(cmd, posix=(os.name != "nt"))
-        except ValueError:
-            tokens = cmd.split()
-        for t in tokens:
-            t = t.strip("\"'")
-            if t and TOKEN_PATH_HINT.search(t):
-                out.append(_norm(t))
+            k = norm_key(f, base)
+        except (OSError, ValueError):
+            continue
+        out += [k, k.rstrip("/") + "/"]
     return out
 
 
@@ -131,19 +204,21 @@ def _strings(obj: Any) -> Iterable[str]:
 # ------------------------------------------------------------------- the engine
 
 class Policy:
-    def __init__(self, rules: list[Rule], workspace_roots: list[str], protected: list[str], source_sha: str = ""):
+    def __init__(self, rules: list[Rule], workspace_roots: list[str], protected_rw: list, protected_w: list,
+                 shell_safe: list[str] | None = None, private_paths: list[str] | None = None, source_sha: str = ""):
         self.rules = rules
-        self.workspace_roots = [_norm(r) for r in workspace_roots]
-        self.protected = [_norm(p) for p in protected]
+        self.workspace_roots = [norm_key(r) for r in workspace_roots]
+        self.protected_rw = [norm_key(str(p)) for p in protected_rw]
+        self.protected_w = [norm_key(str(p)) for p in protected_w]
+        self.shell_safe = {s.casefold() for s in (shell_safe if shell_safe is not None else DEFAULT_SHELL_SAFE)}
+        self.private_paths = list(private_paths or [])
         self.source_sha = source_sha
 
-    # -- loading ---------------------------------------------------------
     @classmethod
-    def load(cls, path: Path, protected_paths: list[Path] | None = None) -> "Policy":
+    def load(cls, path: Path, protected_rw: list | None = None, protected_w: list | None = None) -> "Policy":
         raw = Path(path).read_bytes()
         data = yaml.safe_load(raw) or {}
-        rules = []
-        seen = set()
+        rules, seen = [], set()
         for r in data.get("rules", []):
             if r["id"] in seen:
                 raise ValueError(f"duplicate rule id {r['id']}")
@@ -153,33 +228,53 @@ class Policy:
                 raise ValueError(f"rule {r['id']}: override must be 'passkey' or 'never'")
             rules.append(Rule(
                 id=r["id"], description=r.get("description", r["id"]), override=override,
-                tools=tuple(r.get("tools", ["*"])),
-                path_globs=tuple(r.get("path_globs", [])),
-                regex=tuple(r.get("regex", [])),
-                labels=frozenset(r.get("labels", [])),
-                outside_workspace=bool(r.get("outside_workspace", False)),
-            ))
-        prot = [str(p) for p in (protected_paths or [])] + [str(Path(path).resolve())]
-        return cls(rules, data.get("workspace_roots", []), prot, hashlib.sha256(raw).hexdigest())
+                tools=tuple(r.get("tools", ["*"])), path_globs=tuple(r.get("path_globs", [])),
+                regex=tuple(r.get("regex", [])), labels=frozenset(r.get("labels", [])),
+                outside_workspace=bool(r.get("outside_workspace", False))))
+        return cls(rules, data.get("workspace_roots", []),
+                   [*(protected_rw or [])], [*(protected_w or []), str(Path(path).resolve())],
+                   data.get("shell_safe"), data.get("private_paths"), hashlib.sha256(raw).hexdigest())
 
     # -- evaluation ------------------------------------------------------
     def evaluate(self, action: Action) -> Decision:
         hits: list[Rule] = []
-        paths = extract_paths(action)
+        cwd = action.args.get("cwd") if isinstance(action.args.get("cwd"), str) else None
+        shell = analyze_shell(action.args.get("command"), self.shell_safe) if action.tool == "shell_run" else None
+        paths = self._paths(action, shell, cwd)
+        writes = action.tool == "fs_write" or (shell is not None and not shell.safe)
 
-        # Built-in self-protection: the hub's own policy, keys and logs. Never overridable.
-        for p in paths:
-            if any(p == pr or p.startswith(pr.rstrip("/") + "/") for pr in self.protected):
-                hits.append(Rule("hub_self_protection",
-                                 "Touches the hub's own policy, passkeys, devices or audit log",
-                                 override="never", builtin=True))
-                break
+        # Built-in self-protection. Never overridable.
+        if any(_under(p, self.protected_rw) for p in paths):
+            hits.append(Rule("hub_state_protected", "Touches the hub's own passkeys, devices, keys or audit log",
+                             override="never", builtin=True))
+        elif writes and any(_under(p, self.protected_w) for p in paths):
+            hits.append(Rule("hub_code_protected", "Would modify the hub's own code, policy, models config or .git",
+                             override="never", builtin=True))
 
         for rule in self.rules:
             if self._matches(rule, action, paths):
                 hits.append(rule)
 
-        return Decision("gate", hits) if hits else Decision("allow")
+        if shell is not None and not shell.safe:
+            hits.append(Rule("shell_not_safe", f"Shell command needs approval: {shell.reason}", builtin=True))
+
+        private = any(_glob_match(p, g) for p in paths for g in self.private_paths)
+        if hits:
+            return Decision("gate", hits, private=private)
+        return Decision("allow", readonly=bool(shell and shell.safe), private=private)
+
+    def _paths(self, action: Action, shell: Shell | None, cwd: str | None) -> list[str]:
+        out: list[str] = []
+        for k, v in action.args.items():
+            if k in PATH_KEYS:
+                for x in (v if isinstance(v, (list, tuple)) else [v]):
+                    if isinstance(x, (str, os.PathLike)):
+                        out += _candidates(str(x), None)
+        if shell is not None:
+            out += _candidates(cwd or ".", None)                 # the working dir itself
+            for t in shell.tokens:
+                out += _candidates(t, cwd)                       # EVERY token, resolved against cwd
+        return out
 
     def _matches(self, rule: Rule, action: Action, paths: list[str]) -> bool:
         if not any(fnmatch.fnmatchcase(action.tool, t) for t in rule.tools):
@@ -190,12 +285,12 @@ class Policy:
             return False
         if rule.regex:
             texts = list(_strings(action.args))
-            if not any(re.search(rx, t, re.I | re.M) for rx in rule.regex for t in texts):
+            flags = re.I | re.M | re.S
+            if not any(re.search(rx, t, flags) for rx in rule.regex for t in texts):
                 return False
         if rule.outside_workspace:
-            targets = [p for p in paths] or []
-            if not targets:
+            if not paths:
                 return False
-            if all(any(p == r or p.startswith(r.rstrip("/") + "/") for r in self.workspace_roots) for p in targets):
+            if all(_under(p, self.workspace_roots) for p in paths):
                 return False
         return True

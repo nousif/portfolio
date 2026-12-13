@@ -46,6 +46,10 @@ class WebAuthnService:
                 authenticator_attachment=AuthenticatorAttachment.PLATFORM,
                 user_verification=UserVerificationRequirement.REQUIRED),
             exclude_credentials=existing)
+        now = time.time()
+        self._reg = {k: v for k, v in self._reg.items() if v[1] > now}
+        if len(self._reg) >= 10:
+            raise ValueError("too many registrations in progress")
         session = secrets.token_urlsafe(12)
         self._reg[session] = (opts.challenge, time.time() + 300)
         return session, json.loads(options_to_json(opts))

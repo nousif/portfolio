@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .agent import Agent
 from .approvals import ApprovalBroker, ApprovalError
@@ -46,9 +48,14 @@ def build_hub(home: Path | None = None, providers: dict[str, Provider] | None = 
               policy_path: Path | None = None) -> Hub:
     home = Path(home or os.environ.get("JARVIS_HOME") or Path.home() / ".jarvis-hub")
     home.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(home, 0o700)
+    except OSError:
+        pass
     policy_path = Path(policy_path or os.environ.get("JARVIS_POLICY") or ROOT / "policy.yaml")
     models_path = Path(os.environ.get("JARVIS_MODELS") or ROOT / "models.yaml")
-    policy = Policy.load(policy_path, protected_paths=[home, models_path])
+    policy = Policy.load(policy_path, protected_rw=[home],
+                         protected_w=[ROOT, models_path, ROOT.parent / ".git", ROOT / ".git"])
     audit = AuditLog(home / "audit.jsonl")
     passkeys = PasskeyStore(home)
     broker = ApprovalBroker(passkeys)
@@ -100,6 +107,22 @@ class RegFinishIn(BaseModel):
 def create_app(hub: Hub) -> FastAPI:
     app = FastAPI(title="Jarvis Hub", docs_url=None, redoc_url=None, openapi_url=None)
     pair_fails: list[float] = []
+    pair_lock = threading.Lock()
+    hosts = [h.strip() for h in os.environ.get("JARVIS_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)      # blocks DNS-rebinding
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        cl = request.headers.get("content-length", "")
+        if cl.isdigit() and int(cl) > 1_000_000:
+            return JSONResponse({"detail": "request too large"}, status_code=413)
+        resp = await call_next(request)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["Content-Security-Policy"] = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        return resp
 
     def device(authorization: str | None = Header(default=None)) -> dict:
         token = (authorization or "").removeprefix("Bearer ").strip()
@@ -116,12 +139,13 @@ def create_app(hub: Hub) -> FastAPI:
     @app.post("/api/pair")
     def pair(body: PairIn):
         now = time.time()
-        pair_fails[:] = [t for t in pair_fails if now - t < 60]
-        if len(pair_fails) >= 5:
-            raise HTTPException(429, "too many attempts, wait a minute")
-        if not hub.codes.consume(body.code, "pair"):
-            pair_fails.append(now)
-            raise HTTPException(403, "invalid or expired code")
+        with pair_lock:                                   # limiter + code check are one atomic step
+            pair_fails[:] = [t for t in pair_fails if now - t < 60]
+            if len(pair_fails) >= 5:
+                raise HTTPException(429, "too many attempts, wait a minute")
+            if not hub.codes.consume(body.code, "pair"):
+                pair_fails.append(now)
+                raise HTTPException(403, "invalid or expired code")
         token = hub.devices.add(body.name)
         hub.audit.append("device_paired", name=body.name)
         return {"token": token}
@@ -133,7 +157,7 @@ def create_app(hub: Hub) -> FastAPI:
         return {"passkeys": hub.passkeys.enrolled(), "lock_seconds": int(hub.passkeys.lock_remaining()),
                 "models": {t: p.available() for t, p in hub.providers.items()},
                 "tools": hub.runner.registry.names(), "policy_sha": hub.policy.source_sha[:12],
-                "audit_intact": ok, "audit_lines": n,
+                "audit_intact": ok, "audit_lines": n, "audit_head": hub.audit.head,
                 "pending": [p.public() for p in hub.broker.pending()]}
 
     # -- talking to the assistant -------------------------------------------------------

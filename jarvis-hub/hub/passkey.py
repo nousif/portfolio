@@ -11,8 +11,11 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
+
+from .util import atomic_write
 
 SCRYPT = dict(n=2 ** 14, r=8, p=1, dklen=32)
 MIN_PIN = 6
@@ -57,6 +60,7 @@ class PasskeyStore:
     def __init__(self, home: Path):
         self.path = Path(home) / "passkey.json"
         self.wa_path = Path(home) / "webauthn.json"
+        self._lock = threading.RLock()      # one verification at a time: no parallel guessing
         Path(home).mkdir(parents=True, exist_ok=True)
 
     # -- persistence --------------------------------------------------
@@ -66,13 +70,7 @@ class PasskeyStore:
         return {"fails": 0, "locked_until": 0.0}
 
     def _save(self, data: dict) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data))
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        tmp.replace(self.path)
+        atomic_write(self.path, json.dumps(data))
 
     # -- enrolment (CLI only) ------------------------------------------
     def _set(self, method: str, normalised: str) -> None:
@@ -103,6 +101,10 @@ class PasskeyStore:
         return max(0.0, self._load().get("locked_until", 0.0) - time.time())
 
     def verify(self, method: str, secret) -> bool:
+        with self._lock:
+            return self._verify(method, secret)
+
+    def _verify(self, method: str, secret) -> bool:
         if method not in ("pin", "pattern"):
             raise ValueError("unknown method")
         remaining = self.lock_remaining()
@@ -122,15 +124,16 @@ class PasskeyStore:
 
     def record_result(self, ok: bool) -> None:
         """Shared by every method so WebAuthn failures count toward the same lockout."""
-        data = self._load()
-        if ok:
-            data["fails"], data["locked_until"] = 0, 0.0
-        else:
-            data["fails"] = data.get("fails", 0) + 1
-            if data["fails"] >= MAX_FAILS:
-                lock = min(MAX_LOCK, BASE_LOCK * 2 ** (data["fails"] - MAX_FAILS))
-                data["locked_until"] = time.time() + lock
-        self._save(data)
+        with self._lock:
+            data = self._load()
+            if ok:
+                data["fails"], data["locked_until"] = 0, 0.0
+            else:
+                data["fails"] = data.get("fails", 0) + 1
+                if data["fails"] >= MAX_FAILS:
+                    lock = min(MAX_LOCK, BASE_LOCK * 2 ** min(data["fails"] - MAX_FAILS, 20))
+                    data["locked_until"] = time.time() + lock
+            self._save(data)
 
     # -- webauthn credential store -----------------------------------------
     def webauthn_credentials(self) -> list[dict]:
@@ -139,8 +142,5 @@ class PasskeyStore:
         return []
 
     def save_webauthn_credentials(self, creds: list[dict]) -> None:
-        self.wa_path.write_text(json.dumps(creds))
-        try:
-            os.chmod(self.wa_path, 0o600)
-        except OSError:
-            pass
+        with self._lock:
+            atomic_write(self.wa_path, json.dumps(creds))

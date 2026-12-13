@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TIERS = ["local", "gemini", "claude"]
-PRIVATE_LABELS = {"private", "private_mail", "finance", "personal_files"}
+PUBLIC_LABELS = {"", "public", "general", "none"}    # anything else is treated as private (fail closed)
 
 COMPLEX_CUES = re.compile(
     r"\b(then|after that|and then|plan|research|analy[sz]e|compare|write|draft|summari[sz]e|"
@@ -85,7 +85,8 @@ class Router:
 
     def plan(self, req: Request, available: set[str]) -> Route:
         task = classify(req)
-        private = bool(req.labels & PRIVATE_LABELS)
+        labels = {str(l).strip().casefold() for l in req.labels}
+        private = bool(labels - PUBLIC_LABELS)
         allowed = ["local"] if private else list(TIERS)
 
         start = START[task]

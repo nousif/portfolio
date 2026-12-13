@@ -54,35 +54,45 @@ class Agent:
         sys_msg = SYSTEM + (f"\nKnown context:\n{context}" if context else "")
         last_err = ""
         for tier in route.chain:
-            res = self._try_tier(tier, route.task_type, sys_msg, text, labels, known)
+            res, side_effects = self._try_tier(tier, route.task_type, sys_msg, text, labels, known)
             if res is not None:
                 res.route = route.reason
                 return res
             last_err = f"{tier} failed"
+            if side_effects:      # never replay actions that already changed something on another model
+                return AgentResult("error", "A model failed after some actions had already run, so I stopped "
+                                   "instead of repeating them. Check what changed and tell me what to do next.",
+                                   route=route.reason)
         return AgentResult("error", f"All models failed ({last_err}).", route=route.reason)
 
-    def _try_tier(self, tier, task, sys_msg, text, labels, known) -> AgentResult | None:
+    def _try_tier(self, tier, task, sys_msg, text, labels, known) -> tuple[AgentResult | None, bool]:
         provider = self.providers[tier]
         messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": text}]
         tools = self.runner.registry.schemas()
-        t0, approvals = time.time(), []
+        t0, approvals, side_effects = time.time(), [], False
         for _ in range(MAX_STEPS):
             comp: Completion = provider.complete(messages, tools)
             bad = (not comp.ok) or any(c.name not in known or not isinstance(c.args, dict) for c in comp.tool_calls)
             if bad:
                 self.router.stats.record(task, tier, False, int((time.time() - t0) * 1000))
                 self.audit.append("model_failed", tier=tier, error=comp.error or "invalid tool call")
-                return None   # escalate to the next tier
+                return None, side_effects   # escalate to the next tier
             if not comp.tool_calls:
                 self.router.stats.record(task, tier, True, int((time.time() - t0) * 1000))
                 status = "needs_approval" if approvals else "done"
-                return AgentResult(status, comp.text, tier, approvals=approvals)
+                return AgentResult(status, comp.text, tier, approvals=approvals), side_effects
 
             messages.append({"role": "assistant", "content": comp.text or None, "tool_calls": [
                 {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.args)}}
                 for c in comp.tool_calls]})
             for c in comp.tool_calls:
                 r = self.runner.call(c.name, c.args, labels=labels, source=f"agent:{tier}")
+                side_effects = side_effects or r.side_effects
+                if r.status == "ok" and r.private and tier != "local":
+                    # private data must not be fed to a cloud model, so stop here
+                    self.audit.append("private_output_withheld", tier=tier, tool=c.name)
+                    return AgentResult("refused", "That touched private data, so I won't pass it to a cloud model. "
+                                       "Ask again with the local model available.", tier, approvals=approvals), side_effects
                 if r.status == "needs_approval":
                     approvals.append(r.pending)
                     content = "Needs the user's passkey approval. Do not retry."
@@ -92,4 +102,4 @@ class Agent:
                     content = json.dumps(r.output, default=str) if r.status == "ok" else f"error: {r.output}"
                 messages.append({"role": "tool", "tool_call_id": c.id, "content": content})
         self.router.stats.record(task, tier, False)
-        return None
+        return None, side_effects

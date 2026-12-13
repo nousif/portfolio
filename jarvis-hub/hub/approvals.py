@@ -22,6 +22,7 @@ class Pending:
     rules: list
     created: float
     expires: float
+    digest: str = ""
     status: str = "pending"          # pending | approved | executed | denied | expired
     method: str | None = None
     nonce: str = field(default_factory=lambda: secrets.token_hex(16))
@@ -64,7 +65,8 @@ class ApprovalBroker:
         if sum(1 for p in self._items.values() if p.status == "pending") >= self.max_pending:
             raise ApprovalError("too many pending approvals")
         now = time.time()
-        p = Pending(secrets.token_urlsafe(9), action, list(decision.rules), now, now + self.ttl)
+        p = Pending(secrets.token_urlsafe(9), action, list(decision.rules), now, now + self.ttl,
+                    digest=action.digest())
         self._items[p.id] = p
         return p
 
@@ -113,5 +115,8 @@ class ApprovalBroker:
         """Single-use: hand over the approved action exactly once."""
         if p.status != "approved":
             raise ApprovalError("not approved")
+        if p.action.digest() != p.digest:           # the stored action was altered after it was shown
+            p.status = "denied"
+            raise ApprovalError("action changed after approval was requested")
         p.status = "executed"
         return p.action
