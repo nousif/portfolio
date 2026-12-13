@@ -34,7 +34,7 @@ def test_secrets_are_not_stored_in_clear(tmp_path):
 
 def test_lockout_after_repeated_failures_even_for_correct_secret(tmp_path):
     s = PasskeyStore(tmp_path); s.set_pin("246810")
-    for _ in range(5):
+    for _ in range(10):
         assert not s.verify("pin", "000000")
     with pytest.raises(Locked):
         s.verify("pin", "246810")
@@ -47,7 +47,7 @@ def test_lockout_after_repeated_failures_even_for_correct_secret(tmp_path):
 
 def test_lockout_grows(tmp_path):
     s = PasskeyStore(tmp_path); s.set_pin("246810")
-    for _ in range(5):
+    for _ in range(10):
         s.verify("pin", "000000")
     first = s.lock_remaining()
     data = json.loads((tmp_path / "passkey.json").read_text()); data["locked_until"] = 0

@@ -167,10 +167,20 @@ def create_app(hub: Hub) -> FastAPI:
                 "pending": [p.public() for p in hub.broker.pending()]}
 
     # -- talking to the assistant -------------------------------------------------------
+    # Slow model calls share a few slots. When they are full, new chats get 503 at once, so
+    # approve, deny and status (which must stay fast) are never queued behind them.
+    slow = threading.BoundedSemaphore(int(os.environ.get("JARVIS_MAX_CHATS", "4")))
+    app.state.slow = slow
+
     @app.post("/api/say")
     def say(body: SayIn, d: dict = Depends(device)):
-        hub.audit.append("say", device=d["name"], chars=len(body.text), labels=body.labels)
-        return hub.agent.run(body.text, frozenset(body.labels), body.has_image).public()
+        if not slow.acquire(blocking=False):
+            raise HTTPException(503, "Busy with other requests. Try again in a moment.")
+        try:
+            hub.audit.append("say", device=d["name"], chars=len(body.text), labels=body.labels)
+            return hub.agent.run(body.text, frozenset(body.labels), body.has_image).public()
+        finally:
+            slow.release()
 
     @app.post("/api/act")
     def act(body: ActIn, d: dict = Depends(device)):
@@ -181,8 +191,16 @@ def create_app(hub: Hub) -> FastAPI:
     def pending(_: dict = Depends(device)):
         return [p.public() for p in hub.broker.pending()]
 
+    # Per-device throttle: a device that guesses wrong is locked first, and the owner's
+    # other devices keep working. Only the shared ceiling in passkey.py locks everyone.
+    dev_throttle: dict[str, list] = {}
+
     @app.post("/api/approve")
     def approve(body: ApproveIn, d: dict = Depends(device)):
+        key = f"{d['name']}:{d.get('created')}"
+        st = dev_throttle.setdefault(key, [0, 0.0])
+        if st[1] > time.time():
+            return JSONResponse({"error": "locked", "seconds": int(st[1] - time.time()) + 1}, status_code=423)
         try:
             p = hub.broker.approve_secret(body.challenge_id, body.method, body.secret)
         except Locked as e:
@@ -194,6 +212,11 @@ def create_app(hub: Hub) -> FastAPI:
             hub.audit.append("approve_failed", challenge=body.challenge_id, method=body.method,
                              device=d["name"], reason=str(e))
             if str(e) == "wrong passkey":
+                st[0] += 1
+                if st[0] >= 5:
+                    st[1] = time.time() + min(3600, 60 * 2 ** min(st[0] - 5, 6))
+                    hub.audit.append("device_throttled", device=d["name"], fails=st[0])
+                    return JSONResponse({"error": "locked", "seconds": int(st[1] - time.time()) + 1}, status_code=423)
                 rem = hub.passkeys.lock_remaining()
                 if rem > 0:                                   # this wrong try started a lockout
                     return JSONResponse({"error": "locked", "seconds": int(rem) + 1}, status_code=423)
@@ -203,6 +226,7 @@ def create_app(hub: Hub) -> FastAPI:
             raise HTTPException(403, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
+        st[0] = 0
         return finish(p)
 
     @app.post("/api/deny")

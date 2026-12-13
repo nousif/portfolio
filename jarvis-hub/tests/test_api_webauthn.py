@@ -168,10 +168,38 @@ def test_fingerprint_failures_feed_the_shared_lockout(api, hub, ws):
     o = api.post("/api/webauthn/auth/begin", json={"challenge_id": g["challenge_id"]}).json()
     bad = ec.generate_private_key(ec.SECP256R1())
     codes = [api.post("/api/webauthn/auth/finish", json={"challenge_id": g["challenge_id"], "credential": dev.assertion(o, key=bad)}).status_code
-             for _ in range(6)]
-    assert codes[:5] == [403] * 5 and codes[5] == 423
+             for _ in range(11)]
+    assert codes[:10] == [403] * 10 and codes[10] == 423
     assert api.post("/api/approve", json={"challenge_id": g["challenge_id"], "method": "pin", "secret": "482913"}).status_code == 423
 
 
 def test_enrolment_needs_a_cli_issued_code(api):
     assert api.post("/api/webauthn/register/begin", json={"enroll_code": "12345678"}).status_code == 403
+
+
+def test_saturated_chat_slots_do_not_block_approvals_or_status(api, hub, ws):
+    g = gated(api, ws)
+    slow = api.app.state.slow
+    held = 0
+    while slow.acquire(blocking=False):
+        held += 1
+    try:
+        r = api.post("/api/say", json={"text": "hello"})
+        assert r.status_code == 503
+        assert api.get("/api/status").status_code == 200
+        assert api.post("/api/approve", json={"challenge_id": g["challenge_id"], "method": "pin", "secret": "482913"}).status_code == 200
+    finally:
+        for _ in range(held):
+            slow.release()
+
+
+def test_one_device_cannot_lock_out_the_owners_other_device(hub, api, ws):
+    """A paired device guessing wrong is throttled; the owner's other device still approves."""
+    c2 = TestClient(create_app(hub))
+    c2.headers["Authorization"] = "Bearer " + c2.post("/api/pair", json={"code": hub.codes.issue("pair"), "name": "owner-pc"}).json()["token"]
+    g = gated(api, ws)
+    codes = [api.post("/api/approve", json={"challenge_id": g["challenge_id"], "method": "pin", "secret": "000000"}).status_code for _ in range(6)]
+    assert codes[4] == 423 and codes[5] == 423                    # attacker device locked
+    g2 = gated(c2, ws, ".env.owner")
+    ok = c2.post("/api/approve", json={"challenge_id": g2["challenge_id"], "method": "pin", "secret": "482913"})
+    assert ok.status_code == 200, ok.text                         # owner's device unaffected

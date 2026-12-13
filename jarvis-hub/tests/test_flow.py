@@ -89,7 +89,7 @@ def test_parallel_guessing_is_capped_at_five_real_attempts(hub):
             results.append("locked")
     ts = [threading.Thread(target=guess) for _ in range(40)]
     [t.start() for t in ts]; [t.join() for t in ts]
-    assert results.count(False) == 5 and results.count("locked") == 35
+    assert results.count(False) == 10 and results.count("locked") == 30
 
 
 def test_audit_log_never_holds_secrets(hub, ws):

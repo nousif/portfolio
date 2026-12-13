@@ -20,7 +20,7 @@ from .util import atomic_write
 SCRYPT = dict(n=2 ** 14, r=8, p=1, dklen=32)
 MIN_PIN = 6
 MIN_PATTERN = 5
-MAX_FAILS = 5            # free attempts before lockout starts
+MAX_FAILS = 10           # shared ceiling; each device is throttled far sooner (see app.py)
 BASE_LOCK = 30           # seconds, doubles with each further failure
 MAX_LOCK = 3600
 
