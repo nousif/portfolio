@@ -19,13 +19,22 @@ from .app import build_hub, create_app
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="hub.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for c in ("set-pin", "set-pattern", "pair", "enroll-fingerprint", "devices", "audit", "status"):
+    for c in ("set-pin", "set-pattern", "pair", "enroll-fingerprint", "devices", "audit", "status", "doctor"):
         sub.add_parser(c)
     rv = sub.add_parser("revoke"); rv.add_argument("device_id")
+    dr = sub.choices["doctor"]; dr.add_argument("--write", action="store_true"); dr.add_argument("--force", action="store_true")
     sv = sub.add_parser("serve"); sv.add_argument("--host", default="127.0.0.1"); sv.add_argument("--port", type=int, default=8787)
     a = ap.parse_args(argv)
 
     hub = build_hub(record_start=a.cmd == "serve")
+    if a.cmd == "doctor":
+        from .doctor import report, write_models
+        from pathlib import Path
+        text, info = report()
+        print(text)
+        if a.write:
+            print(write_models(Path(__file__).resolve().parent.parent / "models.yaml", info["model"], a.force))
+        return 0
     if a.cmd == "set-pin":
         p1, p2 = getpass.getpass("New PIN (digits, 6+): "), getpass.getpass("Repeat: ")
         if p1 != p2:

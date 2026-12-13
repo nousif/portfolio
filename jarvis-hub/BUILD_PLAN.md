@@ -3,7 +3,7 @@
 Tick an item only after its tests pass and it is committed.
 
 - [x] 1. README with Windows quickstart, Tailscale HTTPS notes, `serve --port` origin fix
-- [ ] 2. `hub.cli doctor`: read-only hardware probe, writes `models.yaml`
+- [x] 2. `hub.cli doctor`: read-only hardware probe, writes `models.yaml`
 - [ ] 3. Load isolation: bounded semaphore on `/api/say` (429 when saturated)
 - [ ] 4. Lockout: per-device counting with a global ceiling
 - [ ] 5. Router cues: "all my"/"whole", should/how/best/fix/translate, CJK by characters
