@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import sys
 
 from .app import build_hub, create_app
@@ -55,6 +56,8 @@ def main(argv=None) -> int:
         print("passkeys:", hub.passkeys.enrolled(), "| policy:", hub.policy.source_sha[:12], "| rules:", len(hub.policy.rules))
     elif a.cmd == "serve":
         import uvicorn
+        if "JARVIS_ORIGIN" not in os.environ:          # WebAuthn origin must match the port being served
+            os.environ["JARVIS_ORIGIN"] = f"http://localhost:{a.port}"
         if a.host not in ("127.0.0.1", "localhost"):
             print("WARNING: listening beyond localhost. Only do this behind a private tunnel (e.g. Tailscale).", file=sys.stderr)
         uvicorn.run(create_app(hub), host=a.host, port=a.port)

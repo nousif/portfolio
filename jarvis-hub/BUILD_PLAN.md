@@ -1,0 +1,15 @@
+# Jarvis hub build plan (checklist)
+
+Tick an item only after its tests pass and it is committed.
+
+- [x] 1. README with Windows quickstart, Tailscale HTTPS notes, `serve --port` origin fix
+- [ ] 2. `hub.cli doctor`: read-only hardware probe, writes `models.yaml`
+- [ ] 3. Load isolation: bounded semaphore on `/api/say` (429 when saturated)
+- [ ] 4. Lockout: per-device counting with a global ceiling
+- [ ] 5. Router cues: "all my"/"whole", should/how/best/fix/translate, CJK by characters
+- [ ] 6. LOW findings: approval summary escaping, chunked body limit, Bearer case, pending dedupe, ontology plurals, speechSynthesis guard, pattern numbering
+- [ ] 7. Optional PC voice loop (lazy imports, WAV-based STT test)
+- [ ] 8. CI on windows-latest and ubuntu-latest; Linux-only tests marked
+- [ ] 9. One review agent, then fix confirmed issues
+
+Known blocked (document, do not fake): Tailscale install (needs admin), real fingerprint, microphone, API keys.
