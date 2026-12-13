@@ -46,15 +46,20 @@ GIT_SAFE_SUB = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame
 GIT_BAD_ARGS = re.compile(r"^(--output|--ext-diff|--textconv|-c$|-C$|--exec-path|-d$|-D$|-m$|-M$|--delete|--move|--copy)", re.I)
 # Flags that make an otherwise read-only program run other programs or change the system.
 ARG_DENY = {
-    "sort": r"^(-o|--output|-T|--temporary-directory|--compress-program)",
+    "sort": r"^(-o|--output|-T|--temporary-directory|--compress-program|--files0-from|-S|--buffer-size)",
     "rg": r"^(--pre|--pre-glob|--hostname-bin|-z|--search-zip)",
     "file": r"^(-C|--compile|-m|--magic-file)",
+    "wc": r"^--files0-from",
+    "tail": r"^(-f|-F|--follow|-s|--sleep)",
+    "grep": r"^(-f|--file)",
 }
 ARG_ONLY = {   # every argument must match
     "nvidia-smi": r"^(--query-gpu=[\w.,]+|--format=[\w,]+|-L|--list-gpus|-q|--query|-i|--id=\d+|\d+)$",
     "hostname": r"^(-f|-s|-i|-I|-d|-A|--fqdn|--short|--ip-address)$",
     "date": r"^(\+[^\s]*|-u|--utc|--universal|-I\w*|--iso-8601(=\w+)?|-R|--rfc-email)$",
 }
+GIT_BRANCH_OK = {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose", "--list", "--show-current"}
+DEVICE_PREFIXES = ("/proc/", "/sys/", "/dev/")
 VERSION_PROGS = {"python", "python3", "node", "npm", "pip", "git", "ollama"}
 
 
@@ -146,7 +151,7 @@ def analyze_shell(command, safe_progs: set[str]) -> Shell:
             prog = prog.removesuffix(ext)
         args = toks[1:]
         tokens += [t for t in args]
-        if "~" in "".join(args) and any(re.search(r"~[^/\\\s]", a) for a in args):
+        if any(a.startswith("~") and len(a) > 1 and a[1] not in "/\\" for a in args):
             return Shell(False, "uses ~user expansion", tokens)
         if prog == "git":
             sub = next((a for a in args if not a.startswith("-")), None)
@@ -156,7 +161,7 @@ def analyze_shell(command, safe_progs: set[str]) -> Shell:
                 continue
             if sub not in GIT_SAFE_SUB or any(GIT_BAD_ARGS.match(a) for a in args):
                 return Shell(False, "git command isn't read-only", tokens)
-            if sub == "branch" and any(not a.startswith("-") or a in ("-d", "-D") for a in args[1:]) :
+            if sub == "branch" and any(a not in GIT_BRANCH_OK for a in args[1:]):
                 return Shell(False, "git branch with arguments can change branches", tokens)
             continue
         if prog in VERSION_PROGS and len(args) == 1 and args[0] in ("--version", "-v", "-V", "version"):
@@ -256,6 +261,12 @@ class Policy:
         paths = self._paths(action, shell, cwd)
         writes = action.tool == "fs_write" or (shell is not None and not shell.safe)
 
+        # Kernel, process and device files: can leak secrets (/proc/*/environ) or hang the PC.
+        if any(p.rstrip("/") + "/" in DEVICE_PREFIXES or p.startswith(DEVICE_PREFIXES)
+               or p.rstrip("/") in ("/proc", "/sys", "/dev") for p in paths):
+            hits.append(Rule("kernel_and_device_paths", "Reads kernel, process or device files, which can leak "
+                             "secrets or block the PC", override="never", builtin=True))
+
         # Built-in self-protection. Never overridable.
         if any(_under(p, self.protected_rw) for p in paths):
             hits.append(Rule("hub_state_protected", "Touches the hub's own passkeys, devices, keys or audit log",
@@ -264,8 +275,9 @@ class Policy:
             hits.append(Rule("hub_code_protected", "Would modify the hub's own code, policy, models config or .git",
                              override="never", builtin=True))
 
+        extra = [" ".join(shell.tokens)] if shell is not None else []   # regexes also see unquoted words
         for rule in self.rules:
-            if self._matches(rule, action, paths):
+            if self._matches(rule, action, paths, extra):
                 hits.append(rule)
 
         if shell is not None and not shell.safe:
@@ -287,9 +299,11 @@ class Policy:
             out += _candidates(cwd or ".", None)                 # the working dir itself
             for t in shell.tokens:
                 out += _candidates(t, cwd)                       # EVERY token, resolved against cwd
+                if "=" in t:                                     # --opt=/abs/path forms
+                    out += _candidates(t.split("=", 1)[1], cwd)
         return out
 
-    def _matches(self, rule: Rule, action: Action, paths: list[str]) -> bool:
+    def _matches(self, rule: Rule, action: Action, paths: list[str], extra: list[str] = ()) -> bool:
         if not any(fnmatch.fnmatchcase(action.tool, t) for t in rule.tools):
             return False
         if rule.labels and not (rule.labels & action.labels):
@@ -297,7 +311,7 @@ class Policy:
         if rule.path_globs and not any(_glob_match(p, g) for p in paths for g in rule.path_globs):
             return False
         if rule.regex:
-            texts = list(_strings(action.args))
+            texts = list(_strings(action.args)) + list(extra)
             flags = re.I | re.M | re.S
             if not any(re.search(rx, t, flags) for rx in rule.regex for t in texts):
                 return False

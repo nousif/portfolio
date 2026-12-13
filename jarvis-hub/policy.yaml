@@ -70,6 +70,7 @@ rules:
     regex:
       - '\.ssh\b|\.aws\b|\.azure\b|id_rsa|id_ed25519|\.env\b'
       - '\bcmdkey\b|\bvaultcmd\b|Credential\s*Manager|Login Data'
+      - '\benv:|\bcert:|Registry::|\bHKEY_|\\{2}[A-Za-z0-9._$-]+\\|-Stream\b'
       - '\bprintenv\b|(^|\|\s*|;\s*)env\b|\bexport\s+-p|/proc/\S*/environ|Get-ChildItem\s+Env:|\$env:'
 
   - id: external_upload

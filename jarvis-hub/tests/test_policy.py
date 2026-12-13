@@ -142,3 +142,46 @@ def test_read_only_programs_with_dangerous_flags_need_approval(hub, ws, cmd):
                                  "nvidia-smi --query-gpu=name,memory.total --format=csv", "sort notes.txt", "rg TODO notes.txt"])
 def test_useful_read_only_forms_still_run_unattended(hub, ws, cmd):
     assert verdict(hub, "shell_run", command=cmd, cwd=str(ws))[0] == "allow", cmd
+
+
+# ------- round-2 red-team regressions -------
+
+@pytest.mark.parametrize("cmd", [
+    "cat /proc/self/environ", "cat /proc/self/'environ'", "cat /proc/self/e''nviron",
+    "cat /dev/zero", "head /dev/urandom", "tail -c 10 /dev/random",
+    "cat env:PATH", "Get-Content env:API_KEY", "dir cert:", "ls Registry::HKEY_LOCAL_MACHINE",
+    "Get-Content \\\\server\\share\\x", "Get-Content x -Stream zone", "tail -f notes.txt", "wc --files0-from=x",
+    "sort --files0-from=/x", "sort -S 1G x",
+])
+def test_round2_escapes_need_approval(hub, ws, cmd):
+    assert verdict(hub, "shell_run", command=cmd, cwd=str(ws))[0] == "gate", cmd
+
+
+def test_proc_self_via_cwd_is_blocked(hub):
+    assert verdict(hub, "shell_run", command="cat environ", cwd="/proc/self")[0] == "gate"
+    assert verdict(hub, "fs_read", path="/proc/self/environ")[0] == "gate"
+    assert verdict(hub, "fs_list", path="/dev")[0] == "gate"
+
+
+def test_equals_form_cannot_hide_a_hub_path(hub, tmp_path):
+    p = str(hub.home / "passkey.json")
+    assert verdict(hub, "shell_run", command=f"sort --files0-from={p}")[0] == "gate"
+    assert verdict(hub, "shell_run", command=f"wc --files0-from={p}")[0] == "gate"
+
+
+@pytest.mark.parametrize("cmd", [
+    "git branch --set-upstream-to=master", "git branch --unset-upstream", "git branch -l", "git branch newname",
+])
+def test_git_branch_writes_need_approval(hub, ws, cmd):
+    assert verdict(hub, "shell_run", command=cmd, cwd=str(ws))[0] == "gate", cmd
+
+
+def test_git_head_relative_refs_are_not_over_blocked(hub, ws):
+    assert verdict(hub, "shell_run", command="git diff HEAD~1", cwd=str(ws))[0] == "allow"
+    assert verdict(hub, "shell_run", command="git branch -a", cwd=str(ws))[0] == "allow"
+
+
+def test_fs_read_refuses_non_files(hub, ws):
+    from hub.tools import _fs_read
+    with pytest.raises(ValueError):
+        _fs_read(str(ws))

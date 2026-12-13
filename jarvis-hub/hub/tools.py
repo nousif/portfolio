@@ -146,8 +146,16 @@ def _clip(s: str) -> str:
     return s if len(s) <= MAX_OUT else s[:MAX_OUT] + f"\n...[truncated, {len(s)} chars]"
 
 
+MAX_READ = 2_000_000
+
+
 def _fs_read(path: str) -> str:
-    return _clip(Path(resolve_path(path)).read_text(errors="replace"))
+    p = resolve_path(path)
+    if not os.path.isfile(p):                       # no devices, pipes or directories
+        raise ValueError("not a regular file")
+    if os.path.getsize(p) > MAX_READ:
+        raise ValueError(f"file is over {MAX_READ // 1_000_000} MB")
+    return _clip(Path(p).read_text(errors="replace"))
 
 
 def _fs_list(path: str = ".") -> list[str]:
@@ -163,7 +171,7 @@ def _fs_write(path: str, content: str) -> str:
 
 def _shell_run(command: str, cwd: str | None = None) -> dict:
     argv = ["powershell", "-NoProfile", "-Command", command] if os.name == "nt" else ["bash", "-c", command]
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=30,
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=15,
                        cwd=resolve_path(cwd) if cwd else None)
     return {"exit": r.returncode, "stdout": _clip(r.stdout), "stderr": _clip(r.stderr)}
 
