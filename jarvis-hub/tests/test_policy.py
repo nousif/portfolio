@@ -127,3 +127,18 @@ def test_private_paths_taint_output(hub, ws):
     (ws / "finance").mkdir()
     d = p.evaluate(Action("fs_read", {"path": str(ws / "finance" / "q3.txt")}))
     assert d.verdict == "allow" and d.private
+
+
+@pytest.mark.parametrize("cmd", [
+    "sort --compress-program=sh x", "sort -o out.txt in.txt", "sort -T /tmp x", "rg --pre ./evil pattern", "rg -z x",
+    "date -s 2020-01-01", "date 010100002020", "hostname newname", "nvidia-smi -r", "nvidia-smi -pl 100",
+    "nvidia-smi -pm 1", "file -C -m x", "uname -a ~root", "ls ~root",
+])
+def test_read_only_programs_with_dangerous_flags_need_approval(hub, ws, cmd):
+    assert verdict(hub, "shell_run", command=cmd, cwd=str(ws))[0] == "gate", cmd
+
+
+@pytest.mark.parametrize("cmd", ["date +%Y-%m-%d", "date -u", "hostname", "hostname -f", "nvidia-smi", "nvidia-smi -L",
+                                 "nvidia-smi --query-gpu=name,memory.total --format=csv", "sort notes.txt", "rg TODO notes.txt"])
+def test_useful_read_only_forms_still_run_unattended(hub, ws, cmd):
+    assert verdict(hub, "shell_run", command=cmd, cwd=str(ws))[0] == "allow", cmd

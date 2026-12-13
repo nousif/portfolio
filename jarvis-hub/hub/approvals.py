@@ -8,6 +8,7 @@ use and expires.
 from __future__ import annotations
 
 import secrets
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -50,6 +51,7 @@ class ApprovalBroker:
     def __init__(self, passkeys: PasskeyStore, ttl: int = 120, max_pending: int = 20):
         self.passkeys, self.ttl, self.max_pending = passkeys, ttl, max_pending
         self._items: dict[str, Pending] = {}
+        self._lock = threading.RLock()     # approve/take must be atomic: one approval, one run
 
     def _sweep(self) -> None:
         now = time.time()
@@ -61,6 +63,10 @@ class ApprovalBroker:
             del self._items[pid]
 
     def create(self, action: Action, decision: Decision) -> Pending:
+        with self._lock:
+            return self._create(action, decision)
+
+    def _create(self, action: Action, decision: Decision) -> Pending:
         self._sweep()
         if sum(1 for p in self._items.values() if p.status == "pending") >= self.max_pending:
             raise ApprovalError("too many pending approvals")
@@ -82,24 +88,27 @@ class ApprovalBroker:
         return [p for p in self._items.values() if p.status == "pending"]
 
     def deny(self, pid: str) -> Pending:
-        p = self.get(pid)
-        if p.status == "pending":
-            p.status = "denied"
-        return p
+        with self._lock:
+            p = self.get(pid)
+            if p.status == "pending":
+                p.status = "denied"
+            return p
 
     def approve_secret(self, pid: str, method: str, secret) -> Pending:
         """Approve with PIN or pattern. Raises ApprovalError / Locked / NotEnrolled."""
-        p = self.get(pid)
-        self._require_open(p)
-        if not self.passkeys.verify(method, secret):   # counts toward lockout
-            raise ApprovalError("wrong passkey")
-        return self._mark_approved(p, method)
+        with self._lock:
+            p = self.get(pid)
+            self._require_open(p)
+            if not self.passkeys.verify(method, secret):   # counts toward lockout
+                raise ApprovalError("wrong passkey")
+            return self._mark_approved(p, method)
 
     def approve_verified(self, pid: str, method: str) -> Pending:
         """Called once another verifier (WebAuthn) has already checked the user."""
-        p = self.get(pid)
-        self._require_open(p)
-        return self._mark_approved(p, method)
+        with self._lock:
+            p = self.get(pid)
+            self._require_open(p)
+            return self._mark_approved(p, method)
 
     def _require_open(self, p: Pending) -> None:
         if p.status != "pending":
@@ -113,10 +122,11 @@ class ApprovalBroker:
 
     def take(self, p: Pending) -> Action:
         """Single-use: hand over the approved action exactly once."""
-        if p.status != "approved":
-            raise ApprovalError("not approved")
-        if p.action.digest() != p.digest:           # the stored action was altered after it was shown
-            p.status = "denied"
-            raise ApprovalError("action changed after approval was requested")
-        p.status = "executed"
-        return p.action
+        with self._lock:
+            if p.status != "approved":
+                raise ApprovalError("not approved")
+            if p.action.digest() != p.digest:           # the stored action was altered after it was shown
+                p.status = "denied"
+                raise ApprovalError("action changed after approval was requested")
+            p.status = "executed"
+            return p.action

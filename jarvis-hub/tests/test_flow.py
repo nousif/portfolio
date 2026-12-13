@@ -168,3 +168,26 @@ def test_no_replay_of_actions_when_a_model_fails_midway(hub, ws):
     ag = mk_agent(hub, claude=cl, gemini=nxt)
     res = ag.run("please compare these and then write a file")
     assert res.status == "error" and "instead of repeating" in res.text and nxt.calls == 0
+
+
+def test_double_approval_runs_the_action_exactly_once(hub, ws):
+    """Browser QA: double-tapping OK executed the action twice."""
+    f = ws / ".env"; f.write_text("x")
+    for _ in range(10):
+        pending = hub.runner.call("fs_read", {"path": str(f)}).pending
+        outcomes = []
+        def go():
+            try:
+                p = hub.broker.approve_secret(pending.id, "pin", "482913")
+                outcomes.append(hub.runner.run_approved(p).status)
+            except ApprovalError:
+                outcomes.append("refused")
+        ts = [threading.Thread(target=go) for _ in range(6)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        assert outcomes.count("ok") == 1 and outcomes.count("refused") == 5, outcomes
+    assert sum(1 for r in hub.audit.tail(10000) if r["event"] == "tool_ok" and r.get("approved_by")) == 10
+
+
+def test_complex_request_falls_back_to_a_lower_tier_instead_of_refusing(hub):
+    plan = Router().plan(Request("please compare these two plans and then explain why one is better for me"), {"local"})
+    assert plan.chain == ["local"] and not plan.refused

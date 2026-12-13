@@ -96,7 +96,10 @@ class Router:
         chain = [t for t in ordered
                  if t in allowed and t in available and not self.stats.demoted(task, t)]
 
-        # If the cheap start tier is down, still allow trying the others upward only.
+        if not chain and not private:      # start tier is down: a lower one beats refusing
+            lower = [t for t in reversed(TIERS[:TIERS.index(start)]) if t in allowed and t in available]
+            if lower:
+                return Route(lower, task, f"{task}: {start} unavailable, falling back to {lower[0]}")
         if not chain:
             if private:
                 return Route([], task, "private data stays on local models", refused=

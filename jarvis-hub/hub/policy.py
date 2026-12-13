@@ -32,7 +32,7 @@ from .util import norm_key
 
 PATH_KEYS = {"path", "paths", "file", "src", "dst", "dest", "cwd", "dir", "directory"}
 MAX_COMMAND = 2000
-SHELL_META = set(";&<>`$(){}\n\r*?[]%^#!") | ({"\\"} if os.name != "nt" else set())
+SHELL_META = set(";&<>`$(){}\n\r*?[]#!") | (set("%^") if os.name == "nt" else {"\\"})
 
 # Programs that only read. Extend in policy.yaml (`shell_safe:`) at your own risk.
 DEFAULT_SHELL_SAFE = [
@@ -44,6 +44,17 @@ DEFAULT_SHELL_SAFE = [
 ]
 GIT_SAFE_SUB = {"status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "branch"}
 GIT_BAD_ARGS = re.compile(r"^(--output|--ext-diff|--textconv|-c$|-C$|--exec-path|-d$|-D$|-m$|-M$|--delete|--move|--copy)", re.I)
+# Flags that make an otherwise read-only program run other programs or change the system.
+ARG_DENY = {
+    "sort": r"^(-o|--output|-T|--temporary-directory|--compress-program)",
+    "rg": r"^(--pre|--pre-glob|--hostname-bin|-z|--search-zip)",
+    "file": r"^(-C|--compile|-m|--magic-file)",
+}
+ARG_ONLY = {   # every argument must match
+    "nvidia-smi": r"^(--query-gpu=[\w.,]+|--format=[\w,]+|-L|--list-gpus|-q|--query|-i|--id=\d+|\d+)$",
+    "hostname": r"^(-f|-s|-i|-I|-d|-A|--fqdn|--short|--ip-address)$",
+    "date": r"^(\+[^\s]*|-u|--utc|--universal|-I\w*|--iso-8601(=\w+)?|-R|--rfc-email)$",
+}
 VERSION_PROGS = {"python", "python3", "node", "npm", "pip", "git", "ollama"}
 
 
@@ -152,8 +163,10 @@ def analyze_shell(command, safe_progs: set[str]) -> Shell:
             continue
         if prog not in safe_progs:
             return Shell(False, f"'{prog}' is not on the read-only safe list", tokens)
-        if prog == "sort" and any(re.match(r"^(-o|--output)", a) for a in args):
-            return Shell(False, "sort -o writes files", tokens)
+        if prog in ARG_DENY and any(re.match(ARG_DENY[prog], a) for a in args):
+            return Shell(False, f"'{prog}' option can write files or run programs", tokens)
+        if prog in ARG_ONLY and not all(re.match(ARG_ONLY[prog], a) for a in args):
+            return Shell(False, f"'{prog}' arguments aren't on the read-only list", tokens)
     return Shell(True, "", tokens)
 
 

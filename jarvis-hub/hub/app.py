@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .agent import Agent
@@ -109,6 +110,7 @@ def create_app(hub: Hub) -> FastAPI:
     pair_fails: list[float] = []
     pair_lock = threading.Lock()
     hosts = [h.strip() for h in os.environ.get("JARVIS_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
+    app.add_middleware(GZipMiddleware, minimum_size=800)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)      # blocks DNS-rebinding
 
     @app.middleware("http")
@@ -187,6 +189,9 @@ def create_app(hub: Hub) -> FastAPI:
         except ApprovalError as e:
             hub.audit.append("approve_failed", challenge=body.challenge_id, method=body.method,
                              device=d["name"], reason=str(e))
+            if str(e) == "wrong passkey":
+                left = hub.passkeys.attempts_left()
+                raise HTTPException(403, "Wrong passkey. " + (f"{left} tries left before a lockout." if left else "Locked for a while."))
             raise HTTPException(403, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
@@ -243,7 +248,10 @@ def create_app(hub: Hub) -> FastAPI:
         if not ok:
             hub.audit.append("approve_failed", challenge=p.id, method="webauthn", device=d["name"])
             raise HTTPException(403, "fingerprint not accepted")
-        hub.broker.approve_verified(p.id, "fingerprint")
+        try:
+            hub.broker.approve_verified(p.id, "fingerprint")
+        except ApprovalError as e:                         # lost a race with another approval
+            raise HTTPException(403, str(e))
         return finish(p)
 
     app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

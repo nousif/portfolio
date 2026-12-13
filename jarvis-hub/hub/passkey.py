@@ -97,6 +97,10 @@ class PasskeyStore:
         return {"pin": "pin" in d, "pattern": "pattern" in d, "webauthn": bool(self.webauthn_credentials())}
 
     # -- verification ---------------------------------------------------
+    def attempts_left(self) -> int:
+        d = self._load()
+        return 0 if self.lock_remaining() > 0 else max(0, MAX_FAILS - d.get("fails", 0))
+
     def lock_remaining(self) -> float:
         return max(0.0, self._load().get("locked_until", 0.0) - time.time())
 
