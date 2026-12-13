@@ -1,0 +1,8 @@
+{
+  "always": ["Owner prefers short spoken replies."],
+  "entities": [
+    {"id": "workshop_lights", "aliases": ["the lab", "workshop light"], "type": "light", "tool": "home_assistant", "entity_id": "light.office_2"},
+    {"id": "movie_mode", "aliases": ["movie time"], "type": "routine", "steps": "dim living_room to 15%, close blinds, tv on"},
+    {"id": "portfolio", "aliases": ["my site", "my portfolio"], "type": "project", "path": "~/portfolio"}
+  ]
+}

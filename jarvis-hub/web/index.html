@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c111d">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Jarvis</title>
+<style>
+  :root { --bg:#0c111d; --panel:#141b2d; --line:#1f2a44; --ink:#e6eaf5; --mute:#7f8bab; --acc:#6cc7ff; --warn:#ffc46b; --bad:#ff7a7a; --ok:#6fe3b0; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; display:flex; flex-direction:column; overflow:hidden; }
+  [hidden] { display:none !important; }
+  button,input { font:inherit; color:inherit; border:0; border-radius:12px; }
+  button { cursor:pointer; background:var(--panel); padding:11px 16px; }
+  button:focus-visible,input:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+  .primary { background:var(--acc); color:#06121f; font-weight:600; }
+
+  /* ---- layout: mascot + live caption on top, calm history below ---- */
+  #stage { flex:0 0 auto; display:flex; flex-direction:column; align-items:center; padding:18px 16px 6px; gap:6px; }
+  #status { font-size:12px; color:var(--mute); letter-spacing:.04em; min-height:16px; }
+  #cap { width:100%; max-width:640px; min-height:3.2em; text-align:center; font-size:20px; line-height:1.35; color:var(--ink); }
+  #cap .int { color:var(--mute); } #cap .hint { color:#46506d; font-size:15px; }
+  #log { flex:1; overflow-y:auto; padding:8px 16px; width:100%; max-width:640px; margin:0 auto; display:flex; flex-direction:column; gap:8px; mask-image:linear-gradient(transparent,#000 24px); }
+  .m { padding:9px 13px; border-radius:14px; background:var(--panel); max-width:88%; white-space:pre-wrap; word-break:break-word; font-size:15px; }
+  .m.me { align-self:flex-end; background:#18314f; } .m.sys { align-self:center; background:none; color:var(--mute); font-size:13px; text-align:center; } .m.bad { color:var(--bad); }
+  #bar { display:flex; gap:8px; padding:10px 14px max(12px,env(safe-area-inset-bottom)); width:100%; max-width:640px; margin:0 auto; }
+  #bar input { flex:1; min-width:0; background:var(--panel); padding:12px 14px; }
+  #mic { width:48px; height:48px; padding:0; border-radius:50%; font-size:20px; flex:0 0 auto; }
+  #mic.on { background:var(--acc); color:#06121f; } #mic.on::after { content:""; }
+
+  /* ---- mascot: pure SVG + CSS transforms (cheap, GPU friendly) ---- */
+  #mascot { width:92px; height:92px; display:block; }
+  #mascot * { transform-box:fill-box; transform-origin:center; }
+  #mascot .ring { fill:none; stroke:var(--acc); stroke-width:2; opacity:.25; }
+  #mascot .core { fill:url(#g); }
+  #mascot .eye { fill:#06121f; animation:blink 5s infinite; }
+  #mascot .mouth { fill:#06121f; transform:scaleY(.5); }
+  #mascot .body { animation:breathe 5s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform:scale(1.03); } }
+  @keyframes blink { 0%,94%,100% { transform:scaleY(1); } 97% { transform:scaleY(.1); } }
+  @keyframes pulse { 0% { transform:scale(.92); opacity:.55; } 100% { transform:scale(1.12); opacity:0; } }
+  @keyframes look { 0%,100% { transform:translateX(-3px); } 50% { transform:translateX(3px); } }
+  @keyframes talk { 0%,100% { transform:scaleY(.4); } 50% { transform:scaleY(1.7); } }
+  @keyframes nudge { 0%,100% { transform:translateY(0); } 30% { transform:translateY(-5px); } }
+  [data-s=listening] .ring { stroke:var(--acc); animation:pulse 1.3s ease-out infinite; }
+  [data-s=listening] .eye { animation:none; transform:scale(1.15); }
+  [data-s=thinking] .eyes { animation:look 1.2s ease-in-out infinite; }
+  [data-s=speaking] .mouth { animation:talk .36s ease-in-out infinite; }
+  [data-s=alert] .ring { stroke:var(--warn); opacity:.9; } [data-s=alert] .body { animation:nudge 1.6s ease-in-out infinite; }
+  [data-s=error] .ring { stroke:var(--bad); opacity:.9; }
+  .paused *, .paused { animation-play-state:paused !important; }
+  @media (prefers-reduced-motion:reduce) { #mascot * { animation:none !important; } }
+
+  /* ---- pairing + approval sheet ---- */
+  #pair { margin:auto; width:min(420px,92vw); display:flex; flex-direction:column; gap:12px; }
+  #pair input { background:var(--panel); padding:12px 14px; } #pair p { color:var(--mute); margin:0; }
+  #sheet { position:fixed; inset:0; background:#0009; display:none; align-items:flex-end; justify-content:center; }
+  #sheet .box { background:var(--panel); width:100%; max-width:480px; border-radius:20px 20px 0 0; padding:18px 18px max(18px,env(safe-area-inset-bottom)); }
+  #sheet h3 { margin:0 0 6px; font-size:17px; } .rule { color:var(--warn); font-size:14px; }
+  .act { font:12.5px ui-monospace,Consolas,monospace; background:var(--bg); padding:9px 10px; border-radius:10px; margin:10px 0; word-break:break-all; max-height:5.5em; overflow:auto; }
+  .tabs { display:flex; gap:6px; margin:10px 0; } .tabs button { flex:1; padding:9px 4px; } .tabs .on { background:var(--acc); color:#06121f; }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:9px; max-width:250px; margin:10px auto; }
+  .pad button { background:#1c2742; font-size:19px; padding:14px 0; } .dot { border-radius:50%; aspect-ratio:1; padding:0 !important; } .dot.sel { background:var(--acc) !important; color:#06121f; }
+  #dots,#pinshow { text-align:center; letter-spacing:6px; min-height:24px; color:var(--acc); } #err { color:var(--bad); min-height:20px; text-align:center; font-size:14px; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+</style>
+</head>
+<body>
+<div id="pair" hidden>
+  <h2 style="margin:0">Pair this device</h2>
+  <p>On the PC run <code>python -m hub.cli pair</code> and enter the code.</p>
+  <input id="code" inputmode="numeric" placeholder="8-digit code" autocomplete="off">
+  <input id="dname" placeholder="Device name (e.g. My phone)" autocomplete="off">
+  <button class="primary" id="pairbtn">Pair</button>
+  <div id="pairerr" class="m bad" hidden></div>
+</div>
+
+<main id="app" hidden style="display:flex;flex-direction:column;flex:1;min-height:0;align-items:center">
+  <section id="stage" aria-live="polite">
+    <svg id="mascot" data-s="idle" viewBox="0 0 120 120" role="img" aria-label="Jarvis assistant">
+      <defs><radialGradient id="g" cx="40%" cy="35%" r="75%"><stop offset="0" stop-color="#bfe6ff"/><stop offset="1" stop-color="#4aa3e8"/></radialGradient></defs>
+      <circle class="ring" cx="60" cy="60" r="54"/>
+      <g class="body"><circle class="core" cx="60" cy="60" r="40"/>
+        <g class="eyes"><ellipse class="eye" cx="46" cy="55" rx="5" ry="7"/><ellipse class="eye" cx="74" cy="55" rx="5" ry="7"/></g>
+        <rect class="mouth" x="50" y="75" width="20" height="5" rx="2.5"/></g>
+    </svg>
+    <div id="status">connecting…</div>
+    <div id="cap"><span class="hint">Tap the mic and talk, or type below.</span></div>
+  </section>
+  <div id="log"></div>
+  <form id="bar" autocomplete="off">
+    <button type="button" id="mic" aria-label="Talk" title="Tap to talk">🎤</button>
+    <input id="say" placeholder="Type a message…" aria-label="Message">
+    <button class="primary">Send</button>
+  </form>
+</main>
+
+<div id="sheet" role="dialog" aria-modal="true" aria-label="Approval needed"><div class="box">
+  <h3>Approval needed</h3><div id="rules"></div><div class="act" id="action"></div>
+  <div class="tabs" id="tabs"><button data-m="finger">Fingerprint</button><button data-m="pin">PIN</button><button data-m="pattern">Pattern</button></div>
+  <div id="pane-finger"><button class="primary" id="fingerbtn" style="width:100%">Use fingerprint / face</button></div>
+  <div id="pane-pin" hidden><div id="pinshow"></div><div class="pad" id="pinpad"></div></div>
+  <div id="pane-pattern" hidden><div id="dots"></div><div class="pad" id="grid"></div>
+    <div class="row"><button id="clr">Clear</button><button class="primary" id="submitpat">Approve</button></div></div>
+  <div id="err"></div>
+  <button id="denybtn" style="width:100%;margin-top:6px">Deny</button>
+</div></div>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const mascot = $('#mascot');
+let token = localStorage.getItem('jv_token'), current = null, busy = false, handsFree = false;
+
+/* ---------- small helpers ---------- */
+function setState(s) { mascot.dataset.s = s; }
+function idle() { setState(current ? 'alert' : handsFree ? 'listening' : 'idle'); }
+function note(t, cls = '') {
+  const d = document.createElement('div'); d.className = 'm ' + cls; d.textContent = t;
+  const log = $('#log'); log.append(d);
+  while (log.children.length > 40) log.firstChild.remove();          // keep the DOM light
+  log.scrollTop = log.scrollHeight;
+}
+function caption(fin, int) {
+  const c = $('#cap'); c.replaceChildren();
+  if (fin) c.append(document.createTextNode(fin + ' '));
+  if (int) { const s = document.createElement('span'); s.className = 'int'; s.textContent = int; c.append(s); }
+}
+async function api(path, body) {
+  try {
+    const r = await fetch('/api/' + path, { method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401 && token) { localStorage.removeItem('jv_token'); token = null; boot(); }
+    return { ok: r.ok, status: r.status, j };
+  } catch { return { ok: false, status: 0, j: { detail: 'Hub unreachable' } }; }
+}
+const errText = r => typeof r.j.detail === 'string' ? r.j.detail : (r.j.error || 'Something went wrong');
+
+/* ---------- boot / pairing ---------- */
+async function boot() {
+  $('#pair').hidden = !!token; $('#app').hidden = !token;
+  if (!token) return;
+  const s = await api('status');
+  if (!s.ok) { $('#status').textContent = 'hub unreachable'; setState('error'); return; }
+  const p = s.j.passkeys, ok = [p.webauthn && 'fingerprint', p.pin && 'PIN', p.pattern && 'pattern'].filter(Boolean);
+  const up = Object.entries(s.j.models).filter(([, v]) => v).map(([k]) => k);
+  $('#status').textContent = (up.length ? up.join(' · ') : 'no models yet') + '  |  approvals: ' + (ok.join(', ') || 'none set');
+  if (!ok.length) note('No passkey set yet. On the PC run: python -m hub.cli set-pin', 'sys bad');
+  if (!s.j.audit_intact) note('Audit log integrity check FAILED.', 'sys bad');
+  s.j.pending.forEach(showApproval); idle();
+}
+$('#pairbtn').onclick = async () => {
+  const r = await api('pair', { code: $('#code').value.trim(), name: $('#dname').value.trim() || 'device' });
+  const e = $('#pairerr'); e.hidden = r.ok; if (!r.ok) { e.textContent = errText(r); return; }
+  token = r.j.token; localStorage.setItem('jv_token', token); boot();
+};
+
+/* ---------- talking: live transcription + replies ---------- */
+$('#bar').onsubmit = e => { e.preventDefault(); const t = $('#say').value.trim(); $('#say').value = ''; if (t) send(t); };
+async function send(text) {
+  if (busy) return;
+  busy = true; caption(text, ''); note(text, 'me'); setState('thinking');
+  const r = await api('say', { text });
+  busy = false;
+  if (!r.ok) { note(errText(r), 'bad'); setState('error'); setTimeout(idle, 2500); resume(); return; }
+  caption('', '');
+  if (r.j.text) { note(r.j.text); speak(r.j.text); } else resume();
+  (r.j.approvals || []).forEach(showApproval);
+  if (!r.j.text && (r.j.status === 'refused' || r.j.status === 'error')) note(r.j.status, 'bad');
+  if (!speechSynthesis.speaking) idle();
+}
+function speak(t) {
+  if (!('speechSynthesis' in window)) return resume();
+  stopListening(true); speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(t);
+  u.onstart = () => setState('speaking'); u.onend = u.onerror = () => { idle(); resume(); };
+  speechSynthesis.speak(u);
+}
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false, retries = 0;
+function resume() { if (handsFree && !listening && !busy && !current) setTimeout(startListening, 250); }
+function startListening() {
+  if (!SR || listening || busy) return;
+  rec = new SR(); rec.lang = navigator.language || 'en-US'; rec.interimResults = true; rec.continuous = false;
+  rec.onstart = () => { listening = true; setState('listening'); $('#mic').classList.add('on'); caption('', ''); };
+  rec.onresult = e => {                                   // words appear on screen as you speak
+    let fin = '', int = '';
+    for (let i = 0; i < e.results.length; i++) (e.results[i].isFinal ? (fin += e.results[i][0].transcript) : (int += e.results[i][0].transcript));
+    caption(fin, int); retries = 0;
+    if (fin && e.results[e.results.length - 1].isFinal) { rec.onend = null; listening = false; $('#mic').classList.toggle('on', handsFree); send(fin.trim()); }
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { handsFree = false; note('Microphone blocked. Allow it in the browser settings.', 'sys bad'); }
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') note('Speech error: ' + e.error, 'sys bad');
+  };
+  rec.onend = () => { listening = false; $('#mic').classList.toggle('on', handsFree); idle(); if (handsFree && retries++ < 20) resume(); else if (handsFree) { handsFree = false; $('#mic').classList.remove('on'); idle(); } };
+  try { rec.start(); } catch { listening = false; }
+}
+function stopListening(keepMode) { if (!keepMode) handsFree = false; if (rec) { rec.onend = null; try { rec.abort(); } catch {} } listening = false; $('#mic').classList.toggle('on', handsFree); }
+if (!SR) { $('#mic').hidden = true; $('#cap').firstChild.textContent = 'Voice input needs Chrome, Edge or Android. You can still type.'; }
+$('#mic').onclick = () => {
+  if (speechSynthesis.speaking) { speechSynthesis.cancel(); }       // tap to interrupt
+  if (handsFree || listening) { stopListening(); idle(); caption('', ''); return; }
+  handsFree = true; retries = 0; startListening();
+};
+
+/* ---------- approval sheet ---------- */
+let pin = '', pat = [];
+function showApproval(p) {
+  if (p.status && p.status !== 'pending') return;
+  current = p; pin = ''; pat = []; renderSecret(); stopListening(true);
+  $('#rules').replaceChildren(...p.rules.map(r => { const d = document.createElement('div'); d.className = 'rule'; d.textContent = '• ' + r.description; return d; }));
+  $('#action').textContent = p.summary; $('#err').textContent = '';
+  $('#sheet').style.display = 'flex'; setState('alert'); tab('finger');
+}
+function tab(m) {
+  for (const x of ['finger', 'pin', 'pattern']) $('#pane-' + x).hidden = x !== m;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); $('#err').textContent = '';
+}
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => tab(b.dataset.m));
+function renderSecret() {
+  $('#pinshow').textContent = '•'.repeat(pin.length); $('#dots').textContent = pat.map(i => i + 1).join(' – ');
+  document.querySelectorAll('#grid .dot').forEach((d, i) => d.classList.toggle('sel', pat.includes(i)));
+}
+for (const k of ['1','2','3','4','5','6','7','8','9','⌫','0','OK']) {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = k; $('#pinpad').append(b);
+  b.onclick = () => { if (k === '⌫') pin = pin.slice(0, -1); else if (k === 'OK') return approve('pin', pin); else pin += k; renderSecret(); };
+}
+for (let i = 0; i < 9; i++) { const b = document.createElement('button'); b.type = 'button'; b.className = 'dot'; b.textContent = i + 1; $('#grid').append(b); b.onclick = () => { if (!pat.includes(i)) pat.push(i); renderSecret(); }; }
+$('#clr').onclick = () => { pat = []; renderSecret(); };
+$('#submitpat').onclick = () => approve('pattern', pat);
+$('#denybtn').onclick = async () => { const id = current.challenge_id; closeSheet(); await api('deny', { challenge_id: id }); note('Denied.', 'sys'); };
+function closeSheet() { $('#sheet').style.display = 'none'; current = null; pin = ''; pat = []; renderSecret(); idle(); resume(); }
+function done(j) {
+  closeSheet(); const res = j.result || {};
+  note(res.status === 'ok' ? 'Approved (' + j.method + '). Done.' : 'Approved, but: ' + (res.error || res.status), res.status === 'ok' ? 'sys' : 'bad');
+  if (res.output !== undefined) note(typeof res.output === 'string' ? res.output : JSON.stringify(res.output, null, 1));
+}
+async function approve(method, secret) {
+  const r = await api('approve', { challenge_id: current.challenge_id, method, secret });
+  if (r.ok) return done(r.j);
+  pin = ''; pat = []; renderSecret();
+  $('#err').textContent = r.status === 423 ? 'Locked. Try again in ' + r.j.seconds + 's.' : errText(r);
+}
+
+/* ---------- fingerprint (WebAuthn) ---------- */
+const b2b = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')), c => c.charCodeAt(0)).buffer;
+const bb2 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+$('#fingerbtn').onclick = async () => {
+  if (!window.PublicKeyCredential) return $('#err').textContent = 'Fingerprint needs HTTPS (see README).';
+  const b = await api('webauthn/auth/begin', { challenge_id: current.challenge_id });
+  if (!b.ok) return $('#err').textContent = errText(b);
+  const o = b.j; o.challenge = b2b(o.challenge); (o.allowCredentials || []).forEach(c => c.id = b2b(c.id));
+  let cred; try { cred = await navigator.credentials.get({ publicKey: o }); } catch { return $('#err').textContent = 'Cancelled.'; }
+  const r = await api('webauthn/auth/finish', { challenge_id: current.challenge_id, credential: {
+    id: cred.id, rawId: bb2(cred.rawId), type: cred.type, clientExtensionResults: {},
+    response: { clientDataJSON: bb2(cred.response.clientDataJSON), authenticatorData: bb2(cred.response.authenticatorData),
+                signature: bb2(cred.response.signature), userHandle: cred.response.userHandle ? bb2(cred.response.userHandle) : null } } });
+  if (r.ok) return done(r.j);
+  $('#err').textContent = r.status === 423 ? 'Locked. Try again in ' + r.j.seconds + 's.' : errText(r);
+};
+window.enrollFingerprint = async code => {                 // browser console: enrollFingerprint('12345678')
+  const b = await api('webauthn/register/begin', { enroll_code: code });
+  if (!b.ok) return note(errText(b), 'bad');
+  const o = b.j.options; o.challenge = b2b(o.challenge); o.user.id = b2b(o.user.id); (o.excludeCredentials || []).forEach(c => c.id = b2b(c.id));
+  const cred = await navigator.credentials.create({ publicKey: o });
+  const r = await api('webauthn/register/finish', { session: b.j.session, name: /Mobi/.test(navigator.userAgent) ? 'phone' : 'pc', credential: {
+    id: cred.id, rawId: bb2(cred.rawId), type: cred.type, clientExtensionResults: {},
+    response: { clientDataJSON: bb2(cred.response.clientDataJSON), attestationObject: bb2(cred.response.attestationObject),
+                transports: cred.response.getTransports ? cred.response.getTransports() : [] } } });
+  note(r.ok ? 'Fingerprint enrolled on this device.' : errText(r), r.ok ? 'sys' : 'bad'); boot();
+};
+
+/* ---------- housekeeping: stay light ---------- */
+document.addEventListener('visibilitychange', () => mascot.classList.toggle('paused', document.hidden));
+setInterval(() => { if (token && !current && !document.hidden) api('pending').then(r => r.ok && r.j.forEach(showApproval)); }, 5000);
+boot();
+</script>
+</body>
+</html>

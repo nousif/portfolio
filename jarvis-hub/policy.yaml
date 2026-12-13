@@ -1,0 +1,112 @@
+# Hard rules. Enforced in code around every tool call, never by a prompt.
+# A rule that matches turns the call into a CHALLENGE: nothing runs until you
+# approve that exact action with your passkey (fingerprint / PIN / pattern).
+#
+#   override: passkey  -> you can approve it with your passkey   (default)
+#   override: never    -> cannot be approved at all, always refused
+#
+# Criteria inside one rule are ANDed; entries inside one list are ORed.
+version: 1
+
+# Writes outside these folders are gated by the `writes_outside_workspace` rule.
+workspace_roots:
+  - "~/portfolio"
+
+rules:
+  - id: secrets_files
+    description: Touches credential files, keys or browser profiles
+    override: passkey
+    tools: [fs_read, fs_write, fs_list, shell_run]
+    path_globs:
+      - "**/.env"
+      - "**/.env.*"
+      - "**/.ssh/**"
+      - "**/.aws/**"
+      - "**/.azure/**"
+      - "**/.config/gcloud/**"
+      - "**/gcloud/**"
+      - "**/Google/Chrome/User Data/**"
+      - "**/Microsoft/Edge/User Data/**"
+      - "**/Mozilla/Firefox/Profiles/**"
+      - "**/Microsoft/Credentials/**"
+      - "**/Microsoft/Vault/**"
+
+  - id: secrets_in_commands
+    description: Command references credentials, keys or environment secrets
+    override: passkey
+    tools: [shell_run]
+    regex:
+      - '\.ssh\b|\.aws\b|\.azure\b|id_rsa|id_ed25519|\.env\b'
+      - '\bcmdkey\b|\bvaultcmd\b|Credential\s*Manager|Login Data'
+      - '\bprintenv\b|^\s*env\s*$|Get-ChildItem\s+Env:|\$env:'
+
+  - id: external_upload
+    description: Sends data to an external URL
+    override: passkey
+    tools: [http_post]
+
+  - id: external_upload_commands
+    description: Command makes outbound web requests
+    override: passkey
+    tools: [shell_run]
+    regex:
+      - '\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b'
+
+  - id: destructive_fs
+    description: Recursive or forced deletion, formatting, disk overwrite
+    override: passkey
+    tools: [shell_run]
+    regex:
+      - '\brm\s+(-\w*r\w*f|-\w*f\w*r|--recursive|--force)'
+      - 'Remove-Item\b.*(-Recurse|-Force)'
+      - '\b(rd|rmdir)\s+/s\b|\bdel\s+.*(/s|/q)\b'
+      - '\bformat(\.com)?\s+[a-z]:|\bmkfs\b|\bdd\s+.*of='
+
+  - id: writes_outside_workspace
+    description: Writes outside your workspace folders
+    override: passkey
+    tools: [fs_write]
+    outside_workspace: true
+
+  - id: git_destructive
+    description: Force-push, hard reset or deleting remote branches
+    override: passkey
+    tools: [shell_run]
+    regex:
+      - 'git\s+push\b.*(--force|-f\b|--force-with-lease|--delete|\s:\w)'
+      - 'git\s+reset\s+--hard'
+      - 'git\s+(clean\s+-\w*f|branch\s+-D)'
+
+  - id: registry_and_system
+    description: Registry, system environment variables, firewall, services, startup
+    override: passkey
+    tools: [shell_run]
+    regex:
+      - '\breg(\.exe)?\s+(add|delete|import)\b'
+      - 'Set-ItemProperty\b.*HK(LM|CU)|New-ItemProperty\b.*HK(LM|CU)|HKLM:|HKCU:'
+      - 'SetEnvironmentVariable|\bsetx\b'
+      - 'netsh\s+advfirewall|[A-Za-z]+-NetFirewallRule'
+      - '\bsc(\.exe)?\s+(config|create|delete)\b|New-Service|Set-Service'
+      - 'schtasks\s+/create|Register-ScheduledTask|CurrentVersion\\Run'
+
+  - id: security_controls
+    description: Disables Defender, UAC, execution policy or TLS verification
+    override: passkey
+    tools: [shell_run, http_post]
+    regex:
+      - 'Set-MpPreference|DisableRealtimeMonitoring|Add-MpPreference'
+      - 'Set-ExecutionPolicy\s+(Bypass|Unrestricted)'
+      - 'EnableLUA|ConsentPromptBehavior'
+      - 'SkipCertificateCheck|--insecure|curl\b.*\s-k\b|NODE_TLS_REJECT_UNAUTHORIZED|verify\s*=\s*False'
+
+  - id: admin_escalation
+    description: Needs administrator / root rights
+    override: passkey
+    tools: [shell_run]
+    regex:
+      - '\bsudo\b|\brunas\b|-Verb\s+RunAs'
+
+  - id: outbound_actions
+    description: Sends messages, spends money, or opens physical locks
+    override: passkey
+    tools: [send_email, send_message, make_purchase, unlock_door, unlock_car]

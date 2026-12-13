@@ -1,0 +1,4 @@
+# Core: small and pure-Python. This is all the hub needs to run.
+fastapi>=0.110
+uvicorn>=0.29
+pyyaml>=6

@@ -1,0 +1,226 @@
+"""HTTP API + the phone/PC web client."""
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .agent import Agent
+from .approvals import ApprovalBroker, ApprovalError
+from .audit import AuditLog
+from .auth import Devices, OneTimeCodes
+from .ontology import Ontology
+from .passkey import Locked, NotEnrolled, PasskeyStore
+from .policy import Policy
+from .providers import Provider, load_providers
+from .router import Router, Stats
+from .tools import ToolRunner, default_registry
+from .webauthn_support import WebAuthnService
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass
+class Hub:
+    home: Path
+    policy: Policy
+    audit: AuditLog
+    passkeys: PasskeyStore
+    broker: ApprovalBroker
+    runner: ToolRunner
+    agent: Agent
+    router: Router
+    providers: dict
+    devices: Devices
+    codes: OneTimeCodes
+    webauthn: WebAuthnService
+
+
+def build_hub(home: Path | None = None, providers: dict[str, Provider] | None = None,
+              policy_path: Path | None = None) -> Hub:
+    home = Path(home or os.environ.get("JARVIS_HOME") or Path.home() / ".jarvis-hub")
+    home.mkdir(parents=True, exist_ok=True)
+    policy_path = Path(policy_path or os.environ.get("JARVIS_POLICY") or ROOT / "policy.yaml")
+    models_path = Path(os.environ.get("JARVIS_MODELS") or ROOT / "models.yaml")
+    policy = Policy.load(policy_path, protected_paths=[home, models_path])
+    audit = AuditLog(home / "audit.jsonl")
+    passkeys = PasskeyStore(home)
+    broker = ApprovalBroker(passkeys)
+    runner = ToolRunner(default_registry(), policy, broker, audit)
+    router = Router(Stats(home / "stats.json"))
+    providers = providers if providers is not None else load_providers(models_path)
+    agent = Agent(router, providers, runner, Ontology.load(ROOT / "ontology.json"), audit)
+    audit.append("hub_start", policy_sha=policy.source_sha[:16], rules=len(policy.rules))
+    return Hub(home, policy, audit, passkeys, broker, runner, agent, router, providers,
+               Devices(home / "devices.json"), OneTimeCodes(home / "codes.json"), WebAuthnService(passkeys))
+
+
+# ---------------------------------------------------------------- request models
+class PairIn(BaseModel):
+    code: str
+    name: str = Field(default="device", max_length=60)
+
+class SayIn(BaseModel):
+    text: str = Field(max_length=4000)
+    labels: list[str] = []
+    has_image: bool = False
+
+class ActIn(BaseModel):
+    tool: str
+    args: dict = {}
+    labels: list[str] = []
+
+class ApproveIn(BaseModel):
+    challenge_id: str
+    method: str                      # pin | pattern
+    secret: str | list[int]
+
+class ChallengeIn(BaseModel):
+    challenge_id: str
+
+class WebAuthnFinishIn(BaseModel):
+    challenge_id: str
+    credential: dict
+
+class RegBeginIn(BaseModel):
+    enroll_code: str
+
+class RegFinishIn(BaseModel):
+    session: str
+    credential: dict
+    name: str = Field(default="fingerprint", max_length=60)
+
+
+def create_app(hub: Hub) -> FastAPI:
+    app = FastAPI(title="Jarvis Hub", docs_url=None, redoc_url=None, openapi_url=None)
+    pair_fails: list[float] = []
+
+    def device(authorization: str | None = Header(default=None)) -> dict:
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        d = hub.devices.check(token)
+        if not d:
+            raise HTTPException(401, "unpaired device")
+        return d
+
+    def finish(pending) -> dict:
+        res = hub.runner.run_approved(pending)
+        return {"approved": True, "method": pending.method, "result": res.public()}
+
+    # -- pairing ----------------------------------------------------------------
+    @app.post("/api/pair")
+    def pair(body: PairIn):
+        now = time.time()
+        pair_fails[:] = [t for t in pair_fails if now - t < 60]
+        if len(pair_fails) >= 5:
+            raise HTTPException(429, "too many attempts, wait a minute")
+        if not hub.codes.consume(body.code, "pair"):
+            pair_fails.append(now)
+            raise HTTPException(403, "invalid or expired code")
+        token = hub.devices.add(body.name)
+        hub.audit.append("device_paired", name=body.name)
+        return {"token": token}
+
+    # -- status ------------------------------------------------------------------
+    @app.get("/api/status")
+    def status(_: dict = Depends(device)):
+        ok, n = hub.audit.verify()
+        return {"passkeys": hub.passkeys.enrolled(), "lock_seconds": int(hub.passkeys.lock_remaining()),
+                "models": {t: p.available() for t, p in hub.providers.items()},
+                "tools": hub.runner.registry.names(), "policy_sha": hub.policy.source_sha[:12],
+                "audit_intact": ok, "audit_lines": n,
+                "pending": [p.public() for p in hub.broker.pending()]}
+
+    # -- talking to the assistant -------------------------------------------------------
+    @app.post("/api/say")
+    def say(body: SayIn, d: dict = Depends(device)):
+        hub.audit.append("say", device=d["name"], chars=len(body.text), labels=body.labels)
+        return hub.agent.run(body.text, frozenset(body.labels), body.has_image).public()
+
+    @app.post("/api/act")
+    def act(body: ActIn, d: dict = Depends(device)):
+        return hub.runner.call(body.tool, body.args, labels=frozenset(body.labels), source=f"api:{d['name']}").public()
+
+    # -- approvals -----------------------------------------------------------------------
+    @app.get("/api/pending")
+    def pending(_: dict = Depends(device)):
+        return [p.public() for p in hub.broker.pending()]
+
+    @app.post("/api/approve")
+    def approve(body: ApproveIn, d: dict = Depends(device)):
+        try:
+            p = hub.broker.approve_secret(body.challenge_id, body.method, body.secret)
+        except Locked as e:
+            hub.audit.append("approve_locked", challenge=body.challenge_id, device=d["name"])
+            return JSONResponse({"error": "locked", "seconds": int(e.seconds) + 1}, status_code=423)
+        except NotEnrolled:
+            raise HTTPException(409, f"{body.method} not set up on the PC")
+        except ApprovalError as e:
+            hub.audit.append("approve_failed", challenge=body.challenge_id, method=body.method,
+                             device=d["name"], reason=str(e))
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return finish(p)
+
+    @app.post("/api/deny")
+    def deny(body: ChallengeIn, d: dict = Depends(device)):
+        try:
+            p = hub.broker.deny(body.challenge_id)
+        except ApprovalError as e:
+            raise HTTPException(404, str(e))
+        hub.audit.append("challenge_denied", challenge=p.id, device=d["name"])
+        return {"status": p.status}
+
+    # -- fingerprint (WebAuthn) ---------------------------------------------------------------
+    @app.post("/api/webauthn/register/begin")
+    def reg_begin(body: RegBeginIn, _: dict = Depends(device)):
+        if not hub.codes.consume(body.enroll_code, "enroll"):
+            raise HTTPException(403, "invalid or expired enrol code")
+        session, options = hub.webauthn.register_begin("owner")
+        return {"session": session, "options": options}
+
+    @app.post("/api/webauthn/register/finish")
+    def reg_finish(body: RegFinishIn, d: dict = Depends(device)):
+        try:
+            out = hub.webauthn.register_finish(body.session, body.credential, body.name)
+        except Exception as e:
+            raise HTTPException(400, f"registration failed: {type(e).__name__}")
+        hub.audit.append("fingerprint_enrolled", name=body.name, device=d["name"])
+        return out
+
+    @app.post("/api/webauthn/auth/begin")
+    def auth_begin(body: ChallengeIn, _: dict = Depends(device)):
+        try:
+            p = hub.broker.get(body.challenge_id)
+            if p.status != "pending" or not p.overridable:
+                raise ApprovalError(f"challenge is {p.status}" if p.status != "pending" else "cannot be overridden")
+            return hub.webauthn.auth_begin(p)
+        except (ApprovalError, ValueError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/webauthn/auth/finish")
+    def auth_finish(body: WebAuthnFinishIn, d: dict = Depends(device)):
+        if hub.passkeys.lock_remaining() > 0:
+            return JSONResponse({"error": "locked", "seconds": int(hub.passkeys.lock_remaining()) + 1}, status_code=423)
+        try:
+            p = hub.broker.get(body.challenge_id)
+            if p.status != "pending" or not p.overridable:
+                raise ApprovalError("challenge not open")
+        except ApprovalError as e:
+            raise HTTPException(400, str(e))
+        ok = hub.webauthn.auth_finish(p, body.credential)
+        hub.passkeys.record_result(ok)
+        if not ok:
+            hub.audit.append("approve_failed", challenge=p.id, method="webauthn", device=d["name"])
+            raise HTTPException(403, "fingerprint not accepted")
+        hub.broker.approve_verified(p.id, "fingerprint")
+        return finish(p)
+
+    app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
+    return app

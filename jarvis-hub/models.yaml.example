@@ -1,0 +1,11 @@
+# Copy to models.yaml and fill in. Keys come from environment variables
+# (GEMINI_API_KEY, ANTHROPIC_API_KEY), never from this file.
+# Check each provider's current model names before using them.
+tiers:
+  local:
+    model: ollama/qwen2.5:7b          # pick after we know your GPU / RAM
+    api_base: http://localhost:11434
+  gemini:
+    model: gemini/gemini-2.5-flash
+  claude:
+    model: anthropic/claude-sonnet-5-5
