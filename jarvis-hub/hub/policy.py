@@ -32,6 +32,7 @@ from .util import norm_key
 
 PATH_KEYS = {"path", "paths", "file", "src", "dst", "dest", "cwd", "dir", "directory"}
 MAX_COMMAND = 2000
+MAX_REGEX_TEXT = 2000        # longer text is already gated as unsafe; regex on it could stall the server
 SHELL_META = set(";&<>`$(){}\n\r*?[]#!") | (set("%^") if os.name == "nt" else {"\\"})
 
 # Programs that only read. Extend in policy.yaml (`shell_safe:`) at your own risk.
@@ -73,7 +74,7 @@ class Action:
         return json.dumps({"tool": self.tool, "args": self.args}, sort_keys=True, separators=(",", ":"), default=str)
 
     def digest(self) -> str:
-        return hashlib.sha256(self.canonical().encode()).hexdigest()
+        return hashlib.sha256(self.canonical().encode(errors="surrogatepass")).hexdigest()
 
     def summary(self, limit: int = 2000) -> str:
         parts = []
@@ -237,6 +238,7 @@ class Policy:
         raw = Path(path).read_bytes()
         data = yaml.safe_load(raw) or {}
         rules, seen = [], set()
+        _validate(data)
         for r in data.get("rules", []):
             if r["id"] in seen:
                 raise ValueError(f"duplicate rule id {r['id']}")
@@ -296,11 +298,14 @@ class Policy:
                     if isinstance(x, (str, os.PathLike)):
                         out += _candidates(str(x), None)
         if shell is not None:
-            out += _candidates(cwd or ".", None)                 # the working dir itself
+            if cwd:
+                out += _candidates(cwd, None)                   # the working dir the shell will really use
+            base = cwd or (self.workspace_roots[0] if self.workspace_roots else None)
             for t in shell.tokens:
-                out += _candidates(t, cwd)                       # EVERY token, resolved against cwd
-                if "=" in t:                                     # --opt=/abs/path forms
-                    out += _candidates(t.split("=", 1)[1], cwd)
+                out += _candidates(t, base)                      # EVERY token, resolved against the workspace/cwd
+                if "=" in t:
+                    out += _candidates(t.split("=", 1)[1], base)
+
         return out
 
     def _matches(self, rule: Rule, action: Action, paths: list[str], extra: list[str] = ()) -> bool:
@@ -311,7 +316,7 @@ class Policy:
         if rule.path_globs and not any(_glob_match(p, g) for p in paths for g in rule.path_globs):
             return False
         if rule.regex:
-            texts = list(_strings(action.args)) + list(extra)
+            texts = [t for t in list(_strings(action.args)) + list(extra) if len(t) <= MAX_REGEX_TEXT]
             flags = re.I | re.M | re.S
             if not any(re.search(rx, t, flags) for rx in rule.regex for t in texts):
                 return False
@@ -321,3 +326,37 @@ class Policy:
             if all(_under(p, self.workspace_roots) for p in paths):
                 return False
         return True
+
+
+_STR_LISTS = ("tools", "path_globs", "regex")
+
+
+def _validate(data: dict) -> None:
+    """Refuse to start on a malformed policy. A typo must never silently weaken a rule."""
+    if not isinstance(data, dict):
+        raise ValueError("policy.yaml must be a mapping")
+    rules = data.get("rules") or []
+    if not isinstance(rules, list):
+        raise ValueError("'rules' must be a list")
+    for ws in ("workspace_roots", "shell_safe", "private_paths"):
+        v = data.get(ws)
+        if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) for x in v)):
+            raise ValueError(f"'{ws}' must be a list of strings")
+    for i, r in enumerate(rules):
+        where = f"rule #{i + 1}"
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r["id"]:
+            raise ValueError(f"{where}: needs a text 'id'")
+        where = f"rule {r['id']}"
+        for key in _STR_LISTS:
+            v = r.get(key, [])
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                raise ValueError(f"{where}: '{key}' must be a list of text values")
+        for rx in r.get("regex", []):
+            try:
+                re.compile(rx)
+            except re.error as e:
+                raise ValueError(f"{where}: bad regex {rx!r}: {e}") from None
+        if "outside_workspace" in r and not isinstance(r["outside_workspace"], bool):
+            raise ValueError(f"{where}: 'outside_workspace' must be true or false")
+        if "description" in r and not isinstance(r["description"], str):
+            raise ValueError(f"{where}: 'description' must be text")

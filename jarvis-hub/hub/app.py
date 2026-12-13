@@ -45,7 +45,7 @@ class Hub:
     webauthn: WebAuthnService
 
 
-def build_hub(home: Path | None = None, providers: dict[str, Provider] | None = None,
+def build_hub(home: Path | None = None, providers: dict[str, Provider] | None = None, record_start: bool = True,
               policy_path: Path | None = None) -> Hub:
     home = Path(home or os.environ.get("JARVIS_HOME") or Path.home() / ".jarvis-hub")
     home.mkdir(parents=True, exist_ok=True)
@@ -61,10 +61,14 @@ def build_hub(home: Path | None = None, providers: dict[str, Provider] | None = 
     passkeys = PasskeyStore(home)
     broker = ApprovalBroker(passkeys)
     runner = ToolRunner(default_registry(), policy, broker, audit)
+    if policy.workspace_roots:
+        from .util import resolve_path
+        runner.default_cwd = resolve_path(policy.workspace_roots[0])
     router = Router(Stats(home / "stats.json"))
     providers = providers if providers is not None else load_providers(models_path)
     agent = Agent(router, providers, runner, Ontology.load(ROOT / "ontology.json"), audit)
-    audit.append("hub_start", policy_sha=policy.source_sha[:16], rules=len(policy.rules))
+    if record_start:
+        audit.append("hub_start", policy_sha=policy.source_sha[:16], rules=len(policy.rules))
     return Hub(home, policy, audit, passkeys, broker, runner, agent, router, providers,
                Devices(home / "devices.json"), OneTimeCodes(home / "codes.json"), WebAuthnService(passkeys))
 

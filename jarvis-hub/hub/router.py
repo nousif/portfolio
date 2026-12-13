@@ -62,14 +62,23 @@ class Stats:
 
     def __init__(self, path: Path | None = None):
         self.path = Path(path) if path else None
-        self.data: dict = json.loads(self.path.read_text()) if self.path and self.path.exists() else {}
+        self.data: dict = {}
+        if self.path and self.path.exists():
+            try:
+                self.data = json.loads(self.path.read_text())
+            except (ValueError, OSError):
+                self.data = {}
 
     def record(self, task_type: str, tier: str, ok: bool, ms: int = 0) -> None:
         d = self.data.setdefault(f"{task_type}:{tier}", {"ok": 0, "fail": 0, "ms": 0})
         d["ok" if ok else "fail"] += 1
         d["ms"] += ms
+        if d["ok"] + d["fail"] > 40:             # decay: old failures stop counting, so a tier can recover
+            d["ok"] //= 2
+            d["fail"] //= 2
         if self.path:
-            self.path.write_text(json.dumps(self.data))
+            from .util import atomic_write
+            atomic_write(self.path, json.dumps(self.data), mode=0o600, fsync=False)
 
     def demoted(self, task_type: str, tier: str) -> bool:
         d = self.data.get(f"{task_type}:{tier}")
@@ -95,6 +104,9 @@ class Router:
         ordered = TIERS[TIERS.index(start):]
         chain = [t for t in ordered
                  if t in allowed and t in available and not self.stats.demoted(task, t)]
+        # Last resort after escalating: any lower tier still allowed (never for private data).
+        chain += [t for t in reversed(TIERS[:TIERS.index(start)])
+                  if t in allowed and t in available and t not in chain and not self.stats.demoted(task, t)]
 
         if not chain and not private:      # start tier is down: a lower one beats refusing
             lower = [t for t in reversed(TIERS[:TIERS.index(start)]) if t in allowed and t in available]

@@ -14,7 +14,7 @@ from .util import atomic_write
 
 
 def _sha(s: str) -> str:
-    return hashlib.sha256(s.encode()).hexdigest()
+    return hashlib.sha256(s.encode(errors="surrogatepass")).hexdigest()
 
 
 class _JsonFile:

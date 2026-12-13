@@ -36,7 +36,7 @@ class NotEnrolled(Exception):
 
 
 def _hash(secret: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(secret.encode(), salt=salt, **SCRYPT)
+    return hashlib.scrypt(secret.encode(errors="surrogatepass"), salt=salt, **SCRYPT)
 
 
 def normalise_pin(pin: str) -> str:
@@ -66,7 +66,10 @@ class PasskeyStore:
     # -- persistence --------------------------------------------------
     def _load(self) -> dict:
         if self.path.exists():
-            return json.loads(self.path.read_text())
+            try:
+                return json.loads(self.path.read_text())
+            except (ValueError, OSError):
+                return {"fails": 0, "locked_until": 0.0}
         return {"fails": 0, "locked_until": 0.0}
 
     def _save(self, data: dict) -> None:
@@ -142,7 +145,10 @@ class PasskeyStore:
     # -- webauthn credential store -----------------------------------------
     def webauthn_credentials(self) -> list[dict]:
         if self.wa_path.exists():
-            return json.loads(self.wa_path.read_text())
+            try:
+                return json.loads(self.wa_path.read_text())
+            except (ValueError, OSError):
+                return []
         return []
 
     def save_webauthn_credentials(self, creds: list[dict]) -> None:

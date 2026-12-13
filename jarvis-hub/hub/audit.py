@@ -54,10 +54,10 @@ def redact(obj, key: str = ""):
         if any(s in k for s in SENSITIVE_KEYS):
             return "[redacted]"
         if k in CONTENT_KEYS and len(obj) > 40:
-            return f"[{len(obj)} chars, sha256 {hashlib.sha256(obj.encode()).hexdigest()[:12]}]"
+            return f"[{len(obj)} chars, sha256 {hashlib.sha256(obj.encode(errors='surrogatepass')).hexdigest()[:12]}]"
         obj = scrub(obj)
         if len(obj) > MAX_STR:
-            return f"{obj[:MAX_STR]}...[{len(obj)} chars, sha256 {hashlib.sha256(obj.encode()).hexdigest()[:12]}]"
+            return f"{obj[:MAX_STR]}...[{len(obj)} chars, sha256 {hashlib.sha256(obj.encode(errors='surrogatepass')).hexdigest()[:12]}]"
     return obj
 
 
@@ -92,8 +92,23 @@ class AuditLog:
         body = json.dumps(rec, sort_keys=True, separators=(",", ":"), default=str).encode()
         return hmac.new(self._key, body, hashlib.sha256).hexdigest()
 
+    def _last_line_hash(self) -> tuple[str, int] | None:
+        """Read the tail of the file (another process may have appended since we last looked)."""
+        if not self.path.exists() or self.path.stat().st_size == 0:
+            return (GENESIS, 0)
+        with self.path.open("rb") as f:
+            f.seek(max(0, self.path.stat().st_size - 65536))
+            lines = [l for l in f.read().splitlines() if l.strip()]
+        try:
+            return (json.loads(lines[-1])["hash"], None)  # count unknown; refreshed below if needed
+        except (json.JSONDecodeError, KeyError, IndexError):
+            return None
+
     def append(self, event: str, **fields) -> dict:
         with self._lock:
+            fresh = self._last_line_hash()
+            if fresh is not None and fresh[0] != self._last:       # another process wrote: follow the real tail
+                self._last, self._n = self._tail()
             rec = {"ts": round(time.time(), 3), "event": event, **redact(fields), "prev": self._last}
             h = self._mac(rec)
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)

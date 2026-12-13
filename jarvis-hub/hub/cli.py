@@ -24,7 +24,7 @@ def main(argv=None) -> int:
     sv = sub.add_parser("serve"); sv.add_argument("--host", default="127.0.0.1"); sv.add_argument("--port", type=int, default=8787)
     a = ap.parse_args(argv)
 
-    hub = build_hub()
+    hub = build_hub(record_start=a.cmd == "serve")
     if a.cmd == "set-pin":
         p1, p2 = getpass.getpass("New PIN (digits, 6+): "), getpass.getpass("Repeat: ")
         if p1 != p2:

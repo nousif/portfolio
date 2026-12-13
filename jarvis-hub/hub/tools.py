@@ -82,9 +82,12 @@ class ToolResult:
 class ToolRunner:
     def __init__(self, registry: Registry, policy: Policy, broker: ApprovalBroker, audit: AuditLog):
         self.registry, self.policy, self.broker, self.audit = registry, policy, broker, audit
+        self.default_cwd: str | None = None
 
     def call(self, name: str, args: dict, *, labels=frozenset(), source: str = "api") -> ToolResult:
         tool = self.registry.get(name) if isinstance(name, str) else None
+        if tool and name == "shell_run" and isinstance(args, dict) and not args.get("cwd") and self.default_cwd:
+            args = {**args, "cwd": self.default_cwd}          # the policy checks exactly where the shell runs
         if not tool or not isinstance(args, dict):
             self.audit.append("tool_rejected", tool=str(name)[:60], reason="unknown tool or bad args", source=source)
             return ToolResult("error", "unknown tool or bad arguments")
@@ -170,6 +173,8 @@ def _fs_write(path: str, content: str) -> str:
 
 
 def _shell_run(command: str, cwd: str | None = None) -> dict:
+    if not cwd:
+        raise ValueError("shell_run needs a working folder")
     argv = ["powershell", "-NoProfile", "-Command", command] if os.name == "nt" else ["bash", "-c", command]
     r = subprocess.run(argv, capture_output=True, text=True, timeout=15,
                        cwd=resolve_path(cwd) if cwd else None)

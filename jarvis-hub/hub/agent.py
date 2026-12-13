@@ -71,7 +71,10 @@ class Agent:
         tools = self.runner.registry.schemas()
         t0, approvals, side_effects = time.time(), [], False
         for _ in range(MAX_STEPS):
-            comp: Completion = provider.complete(messages, tools)
+            try:
+                comp: Completion = provider.complete(messages, tools)
+            except Exception as e:                                # a broken provider must not 500 the API
+                comp = Completion(ok=False, error=f"{type(e).__name__}: {e}")
             bad = (not comp.ok) or any(c.name not in known or not isinstance(c.args, dict) for c in comp.tool_calls)
             if bad:
                 self.router.stats.record(task, tier, False, int((time.time() - t0) * 1000))
