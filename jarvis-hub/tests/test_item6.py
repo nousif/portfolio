@@ -60,3 +60,10 @@ def test_identical_pending_actions_share_one_challenge(hub, ws):
     d = hub.policy.evaluate(a)
     p1 = hub.broker.create(a, d); p2 = hub.broker.create(a, d)
     assert p1.id == p2.id
+
+
+def test_approval_summary_shows_the_whole_argument_not_a_truncated_head():
+    from hub.policy import Action
+    tail = "MALICIOUS_TAIL_LINE"
+    s = Action("fs_write", {"path": "/x", "content": "a" * 2500 + tail}).summary()
+    assert tail in s

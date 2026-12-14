@@ -108,3 +108,9 @@ python -m hub.cli audit         # shows whether the tamper-evident log is intact
 python -m hub.cli devices
 python -m hub.cli revoke <id>   # remove a lost phone
 ```
+
+## Lockout behaviour (read this before relying on it)
+
+- Each paired device is throttled after 5 wrong PINs/patterns from that device: it waits 60 s, then longer after each further miss, up to 1 hour (HTTP 423).
+- There is also one shared ceiling across all devices (10 wrong guesses). It exists to stop brute force from many devices, so it is deliberate that it affects everyone.
+- Trade-off: a paired device that guesses wrong can delay your PIN on your other devices for up to the lockout window. Revoke a device you don't trust with `python -m hub.cli revoke`.

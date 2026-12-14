@@ -77,12 +77,12 @@ class Action:
     def digest(self) -> str:
         return hashlib.sha256(self.canonical().encode(errors="surrogatepass")).hexdigest()
 
-    def summary(self, limit: int = 2000) -> str:
+    def summary(self) -> str:
+        """Full text of what will run, escaped for display. Never truncated: the owner must see
+        every byte they approve (the digest covers the same full arguments)."""
         parts = []
         for k, v in self.args.items():
             s = v if isinstance(v, str) else json.dumps(v, default=str)
-            if len(s) > limit:
-                s = s[:limit] + f"... ({len(s)} chars, sha256 {hashlib.sha256(s.encode()).hexdigest()[:10]})"
             parts.append(f"{k}={visible(s)}")
         return f"{self.tool}({', '.join(parts)})"
 

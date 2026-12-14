@@ -10,7 +10,7 @@ Tick an item only after its tests pass and it is committed.
 - [x] 6. LOW findings: approval summary escaping, chunked body limit, Bearer case, pending dedupe, ontology plurals, speechSynthesis guard, pattern numbering
 - [x] 7. Optional PC voice loop (lazy imports, WAV-based STT test)
 - [x] 8. CI on windows-latest and ubuntu-latest; Linux-only tests marked
-- [ ] 9. One review agent, then fix confirmed issues
+- [x] 9. One review agent, then fix confirmed issues (review: approval text truncation fixed; lockout trade-off documented, see README)
 
 Notes: item 7 mic and wake word are unverified on a PC; item 8 Windows runs are unverified until the workflow has run on GitHub.
 
