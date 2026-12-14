@@ -202,3 +202,10 @@ def test_router_counts_cjk_characters_as_words():
     from hub.router import Request, classify
     assert classify(Request("请帮我把这个句子翻译成英文并解释一下语法规则和例外情况谢谢")) == "complex"
     assert classify(Request("灯")) == "simple"
+
+
+@pytest.mark.parametrize("name", ["config.env", "prod.env.local", "server.pem", "id_ed25519", ".netrc", "credentials"])
+def test_credential_looking_files_are_gated(hub, ws, name):
+    f = ws / name
+    f.write_text("x")
+    assert verdict(hub, "fs_read", path=str(f))[0] == "gate"
