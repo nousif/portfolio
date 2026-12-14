@@ -68,9 +68,13 @@ class ApprovalBroker:
 
     def _create(self, action: Action, decision: Decision) -> Pending:
         self._sweep()
+        now = time.time()
+        digest = action.digest()
+        for p in self._items.values():                      # identical pending action: reuse it
+            if p.status == "pending" and p.digest == digest and p.expires > now:
+                return p
         if sum(1 for p in self._items.values() if p.status == "pending") >= self.max_pending:
             raise ApprovalError("too many pending approvals")
-        now = time.time()
         p = Pending(secrets.token_urlsafe(9), action, list(decision.rules), now, now + self.ttl,
                     digest=action.digest())
         self._items[p.id] = p

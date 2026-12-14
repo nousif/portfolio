@@ -41,7 +41,7 @@ def main(argv=None) -> int:
             print("PINs differ."); return 1
         hub.passkeys.set_pin(p1); hub.audit.append("passkey_set", method="pin"); print("PIN saved.")
     elif a.cmd == "set-pattern":
-        print("Dots are numbered 0-8, left-to-right, top-to-bottom. Enter 5+ dots, e.g. 0-1-2-5-8")
+        print("Dots are numbered 0-8, left-to-right, top-to-bottom (the phone shows the same numbers). Enter 5+ dots, e.g. 0-1-2-5-8")
         p1, p2 = getpass.getpass("Pattern: "), getpass.getpass("Repeat: ")
         if p1 != p2:
             print("Patterns differ."); return 1

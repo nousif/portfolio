@@ -179,14 +179,15 @@ async function send(text) {
   if (r.j.text) { note(r.j.text); speak(r.j.text); } else resume();
   (r.j.approvals || []).forEach(showApproval);
   if (!r.j.text && (r.j.status === 'refused' || r.j.status === 'error')) note(r.j.status, 'bad');
-  if (!speechSynthesis.speaking) idle();
+  if (!(synth && synth.speaking)) idle();
 }
+const synth = ('speechSynthesis' in window) ? window.speechSynthesis : null;
 function speak(t) {
-  if (!('speechSynthesis' in window)) return resume();
-  stopListening(true); speechSynthesis.cancel();
+  if (!synth || !window.SpeechSynthesisUtterance) return resume();
+  stopListening(true); synth.cancel();
   const u = new SpeechSynthesisUtterance(t);
   u.onstart = () => setState('speaking'); u.onend = u.onerror = () => { idle(); resume(); };
-  speechSynthesis.speak(u);
+  synth.speak(u);
 }
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -212,7 +213,7 @@ function startListening() {
 function stopListening(keepMode) { if (!keepMode) handsFree = false; if (rec) { rec.onend = null; try { rec.abort(); } catch {} } listening = false; $('#mic').classList.toggle('on', handsFree); }
 if (!SR) { $('#mic').hidden = true; $('#cap').firstChild.textContent = 'Voice input needs Chrome, Edge or Android. You can still type.'; }
 $('#mic').onclick = () => {
-  if (speechSynthesis.speaking) { speechSynthesis.cancel(); }       // tap to interrupt
+  if (synth && synth.speaking) { synth.cancel(); }       // tap to interrupt
   if (handsFree || listening) { stopListening(); idle(); caption('', ''); return; }
   handsFree = true; retries = 0; startListening();
 };
@@ -235,7 +236,7 @@ function tab(m) {
 }
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => tab(b.dataset.m));
 function renderSecret() {
-  $('#pinshow').textContent = '•'.repeat(pin.length); $('#dots').textContent = pat.map(i => i + 1).join(' – ');
+  $('#pinshow').textContent = '•'.repeat(pin.length); $('#dots').textContent = pat.join(' – ');
   document.querySelectorAll('#grid .dot').forEach((d, i) => d.classList.toggle('sel', pat.includes(i)));
   if (okBtn) okBtn.disabled = submitting || locked() || pin.length < 6; $('#submitpat').disabled = submitting || locked() || pat.length < 5;
 }
@@ -250,7 +251,7 @@ for (const k of ['1','2','3','4','5','6','7','8','9','⌫','0','OK']) {
   const b = document.createElement('button'); b.type = 'button'; b.textContent = k; $('#pinpad').append(b); if (k === 'OK') okBtn = b;
   b.onclick = () => { if (k === '⌫') pin = pin.slice(0, -1); else if (k === 'OK') return approve('pin', pin); else pin += k; renderSecret(); };
 }
-for (let i = 0; i < 9; i++) { const b = document.createElement('button'); b.type = 'button'; b.className = 'dot'; b.textContent = i + 1; $('#grid').append(b); b.onclick = () => { if (!pat.includes(i)) pat.push(i); renderSecret(); }; }
+for (let i = 0; i < 9; i++) { const b = document.createElement('button'); b.type = 'button'; b.className = 'dot'; b.textContent = i; $('#grid').append(b); b.onclick = () => { if (!pat.includes(i)) pat.push(i); renderSecret(); }; }
 $('#clr').onclick = () => { pat = []; renderSecret(); };
 $('#submitpat').onclick = () => approve('pattern', pat);
 $('#denybtn').onclick = async () => { const id = current.challenge_id; handled.add(id); await api('deny', { challenge_id: id }); closeSheet(); note('Denied.', 'sys'); };

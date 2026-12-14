@@ -68,9 +68,9 @@ def test_tampered_stored_action_is_refused(hub, ws):
 
 def test_pending_cap_returns_an_error_not_an_exception(hub, ws):
     f = secret_file(ws)
-    for _ in range(20):
-        assert hub.runner.call("fs_read", {"path": str(f)}).status == "needs_approval"
-    r = hub.runner.call("fs_read", {"path": str(f)})
+    for i in range(20):                                   # distinct actions: identical ones are deduplicated
+        assert hub.runner.call("fs_read", {"path": str(f), "note": str(i)}).status == "needs_approval"
+    r = hub.runner.call("fs_read", {"path": str(f), "note": "one more"})
     assert r.status == "error" and "approve or deny" in r.output.lower()
 
 

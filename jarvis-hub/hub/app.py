@@ -109,6 +109,58 @@ class RegFinishIn(BaseModel):
     name: str = Field(default="fingerprint", max_length=60)
 
 
+class _TooLarge(Exception):
+    pass
+
+
+class BodyLimit:
+    """Pure ASGI middleware: rejects a request whose body exceeds `limit` bytes, whether it
+    declared a Content-Length or streamed it chunked."""
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        for k, v in scope.get("headers", []):
+            if k == b"content-length" and v.isdigit() and int(v) > self.limit:
+                return await self._reject(scope, receive, send)
+        total, started = 0, [False]
+
+        async def counting_receive():
+            nonlocal total
+            msg = await receive()
+            if msg["type"] == "http.request":
+                total += len(msg.get("body", b""))
+                if total > self.limit:
+                    raise _TooLarge()
+            return msg
+
+        async def tracking_send(msg):
+            if msg["type"] == "http.response.start":
+                started[0] = True
+            await send(msg)
+
+        try:
+            await self.app(scope, counting_receive, tracking_send)
+        except _TooLarge:
+            if not started[0]:
+                await self._reject(scope, receive, send)
+
+    @staticmethod
+    async def _reject(scope, receive, send):
+        await JSONResponse({"detail": "request too large"}, status_code=413)(scope, receive, send)
+
+
+def bearer_token(authorization: str | None) -> str:
+    """Token from an `Authorization: Bearer <token>` header; the scheme is case-insensitive
+    and required. A bare token is not accepted."""
+    if not authorization or authorization[:7].lower() != "bearer ":
+        return ""
+    return authorization[7:].strip()
+
+
 def create_app(hub: Hub) -> FastAPI:
     app = FastAPI(title="Jarvis Hub", docs_url=None, redoc_url=None, openapi_url=None)
     pair_fails: list[float] = []
@@ -117,11 +169,10 @@ def create_app(hub: Hub) -> FastAPI:
     app.add_middleware(GZipMiddleware, minimum_size=800)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)      # blocks DNS-rebinding
 
+    app.add_middleware(BodyLimit, limit=1_000_000)                     # counts bytes, chunked or not
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        cl = request.headers.get("content-length", "")
-        if cl.isdigit() and int(cl) > 1_000_000:
-            return JSONResponse({"detail": "request too large"}, status_code=413)
         resp = await call_next(request)
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "no-referrer"
@@ -131,7 +182,7 @@ def create_app(hub: Hub) -> FastAPI:
         return resp
 
     def device(authorization: str | None = Header(default=None)) -> dict:
-        token = (authorization or "").removeprefix("Bearer ").strip()
+        token = bearer_token(authorization)
         d = hub.devices.check(token)
         if not d:
             raise HTTPException(401, "unpaired device")

@@ -25,7 +25,7 @@ class Ontology:
         hits = []
         for e in self.entities:
             names = [e["id"], *e.get("aliases", [])]
-            if any(re.search(rf"\b{re.escape(n.lower())}\b", t) for n in names):
+            if any(re.search(rf"\b{re.escape(n.lower())}(?:s|es)?\b", t) for n in names):
                 hits.append(e)
         lines = [*self.always]
         for e in hits[:limit]:

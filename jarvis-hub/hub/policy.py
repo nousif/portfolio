@@ -19,6 +19,7 @@ import fnmatch
 import glob
 import hashlib
 import json
+import unicodedata
 import os
 import re
 import shlex
@@ -82,8 +83,21 @@ class Action:
             s = v if isinstance(v, str) else json.dumps(v, default=str)
             if len(s) > limit:
                 s = s[:limit] + f"... ({len(s)} chars, sha256 {hashlib.sha256(s.encode()).hexdigest()[:10]})"
-            parts.append(f"{k}={s}")
+            parts.append(f"{k}={visible(s)}")
         return f"{self.tool}({', '.join(parts)})"
+
+
+def visible(s: str) -> str:
+    """Escape control, format (zero-width, bidi) and private-use characters so the approval
+    text shows exactly what will run, not what a bidi trick makes it look like."""
+    out = []
+    for ch in s:
+        cat = unicodedata.category(ch)
+        if cat in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp") and ch not in "\n\t":
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 @dataclass(frozen=True)
