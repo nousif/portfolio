@@ -1,3 +1,4 @@
+import sys
 import os
 
 import pytest
@@ -39,6 +40,7 @@ def test_path_tricks_do_not_slip_through(hub, ws):
 
 # ------- red-team regressions: every one of these evaluated to `allow` before -------
 
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symlinks needs Developer Mode or admin on Windows")
 def test_symlink_then_dotdot_cannot_hide_the_target(hub, ws, tmp_path):
     outside = tmp_path / "outside" / "sub"; outside.mkdir(parents=True)
     (tmp_path / "outside" / "pwn.txt").write_text("x")
